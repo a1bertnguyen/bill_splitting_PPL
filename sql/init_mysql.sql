@@ -3,8 +3,7 @@
 -- Run once as MySQL root/admin:
 --   "C:\Program Files\MySQL\MySQL Server 9.4\bin\mysql.exe" -u root -p < sql/init_mysql.sql
 --
--- IMPORTANT: Replace 'ChangeMe_StrongAppPass!2026' below with a strong password
---            and put the exact same password in your local `.env` (MYSQL_PASSWORD).
+-- Save the generated password for the matching host in your local .env (MYSQL_PASSWORD).
 -- ============================================================================
 
 CREATE DATABASE IF NOT EXISTS splitlang_db
@@ -14,9 +13,9 @@ CREATE DATABASE IF NOT EXISTS splitlang_db
 -- Control #3 (Least-Privilege DB Account): Dedicated app user with DML-only privileges
 -- (no DROP DATABASE, no GRANT, no FILE, no SUPER privileges).
 CREATE USER IF NOT EXISTS 'splitlang_app'@'127.0.0.1'
-  IDENTIFIED BY 'ChangeMe_StrongAppPass!2026';
+  IDENTIFIED BY RANDOM PASSWORD;
 CREATE USER IF NOT EXISTS 'splitlang_app'@'localhost'
-  IDENTIFIED BY 'ChangeMe_StrongAppPass!2026';
+  IDENTIFIED BY RANDOM PASSWORD;
 
 GRANT SELECT, INSERT, UPDATE, DELETE, CREATE, INDEX, REFERENCES
   ON splitlang_db.* TO 'splitlang_app'@'127.0.0.1';

@@ -14,6 +14,13 @@ import threading
 import webbrowser
 
 import uvicorn
+from fastapi import FastAPI
+
+from backend.app import APP_OPTIONS, configure_app, web_lifespan
+
+
+app = FastAPI(**APP_OPTIONS, lifespan=web_lifespan)
+configure_app(app)
 
 
 def main() -> None:
@@ -30,8 +37,7 @@ def main() -> None:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
 
     uvicorn.run(
-        "backend.app:get_default_app",
-        factory=True,
+        app,
         host=args.host,
         port=args.port,
         reload=False,

@@ -3,6 +3,8 @@
 .gitignore
 .env
 .env.*
+**/.env
+**/.env.*
 *.pem
 *.key
 

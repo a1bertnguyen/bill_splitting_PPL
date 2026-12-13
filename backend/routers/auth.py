@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 
 from backend.core.dependencies import (
+    RequestDatabase,
     SESSION_COOKIE_NAME,
     client_ip,
     get_current_session,
@@ -30,8 +31,8 @@ router = APIRouter(prefix="/api", tags=["auth"])
 
 
 @router.get("/health")
-def health(request: Request) -> dict[str, str]:
-    return {"status": "ok", "backend": request.app.state.db.backend}
+def health(db: RequestDatabase) -> dict[str, str]:
+    return {"status": "ok", "backend": db.backend}
 
 
 @router.get("/auth/challenge")
@@ -40,9 +41,8 @@ def auth_challenge(request: Request) -> dict[str, Any]:
 
 
 @router.post("/auth/register", response_model=AuthResponse)
-def register(req: RegisterRequest, request: Request, response: Response):
+def register(req: RegisterRequest, request: Request, response: Response, db: RequestDatabase):
     state = request.app.state
-    db = state.db
     cfg = state.settings
     ip = client_ip(request)
 
@@ -68,7 +68,8 @@ def register(req: RegisterRequest, request: Request, response: Response):
     pw_hash = hash_password(req.password)
     user = db.create_user(username=req.username, email=req.email, password_hash=pw_hash)
     default_grp = db.ensure_group("Default", currency="VND", owner_user_id=user["id"])
-    state.active_groups[user["id"]] = default_grp["id"]
+    if state.db is not None:
+        state.active_groups[user["id"]] = default_grp["id"]
 
     raw_token = generate_session_token()
     csrf = generate_csrf_token()
@@ -86,9 +87,8 @@ def register(req: RegisterRequest, request: Request, response: Response):
 
 
 @router.post("/auth/login", response_model=AuthResponse)
-def login(req: LoginRequest, request: Request, response: Response):
+def login(req: LoginRequest, request: Request, response: Response, db: RequestDatabase):
     state = request.app.state
-    db = state.db
     cfg = state.settings
     ip = client_ip(request)
     rate_key = f"login:{ip}:{req.username.strip().lower()}"
@@ -137,8 +137,8 @@ def login(req: LoginRequest, request: Request, response: Response):
 
 
 @router.get("/auth/me", response_model=AuthResponse)
-def auth_me(request: Request, session: dict[str, Any] = Depends(get_current_session)):
-    user = request.app.state.db.get_user_by_id(session["user_id"])
+def auth_me(db: RequestDatabase, session: dict[str, Any] = Depends(get_current_session)):
+    user = db.get_user_by_id(session["user_id"])
     if not user:
         raise HTTPException(status_code=401, detail="Account not found.")
     return AuthResponse(
@@ -151,10 +151,11 @@ def auth_me(request: Request, session: dict[str, Any] = Depends(get_current_sess
 def logout(
     request: Request,
     response: Response,
+    db: RequestDatabase,
     _session: dict[str, Any] = Depends(require_csrf),
 ) -> dict[str, bool]:
     raw_cookie = request.cookies.get(SESSION_COOKIE_NAME)
     if raw_cookie:
-        request.app.state.db.delete_session(hash_session_token(raw_cookie))
+        db.delete_session(hash_session_token(raw_cookie))
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")
     return {"ok": True}

@@ -12,10 +12,12 @@ from typing import Any
 from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 
 from backend.core.dependencies import (
+    RequestDatabase,
     client_ip,
     get_current_session,
     get_user_interpreter,
     require_csrf,
+    save_user_interpreter,
 )
 from backend.core.security import validate_split_upload
 from backend.schemas.api_schemas import DemoRequest, ExecuteRequest, UploadResponse
@@ -34,9 +36,10 @@ router = APIRouter(prefix="/api", tags=["workspace"])
 @router.get("/state")
 def get_state(
     request: Request,
+    db: RequestDatabase,
     session: dict[str, Any] = Depends(get_current_session),
 ) -> dict[str, Any]:
-    interp = get_user_interpreter(request, session["user_id"])
+    interp = get_user_interpreter(request, db, session["user_id"])
     return interp.get_dashboard_state()
 
 
@@ -44,9 +47,11 @@ def get_state(
 def select_group(
     group_id: int,
     request: Request,
+    db: RequestDatabase,
     session: dict[str, Any] = Depends(require_csrf),
 ) -> dict[str, Any]:
-    interp = get_user_interpreter(request, session["user_id"], requested_group_id=group_id)
+    interp = get_user_interpreter(request, db, session["user_id"], requested_group_id=group_id)
+    save_user_interpreter(request, interp)
     return interp.get_dashboard_state()
 
 
@@ -54,6 +59,7 @@ def select_group(
 def execute_code(
     req: ExecuteRequest,
     request: Request,
+    db: RequestDatabase,
     session: dict[str, Any] = Depends(require_csrf),
 ) -> dict[str, Any]:
     state = request.app.state
@@ -64,9 +70,9 @@ def execute_code(
             detail="Rate limit exceeded. Slow down.",
             headers={"Retry-After": str(retry_after)},
         )
-    interp = get_user_interpreter(request, session["user_id"], requested_group_id=req.group_id)
+    interp = get_user_interpreter(request, db, session["user_id"], requested_group_id=req.group_id)
     result = interp.execute(req.code)
-    state.active_groups[session["user_id"]] = interp.ctx.active_group_id
+    save_user_interpreter(request, interp)
     return {
         "execution": result,
         "state": interp.get_dashboard_state(),
@@ -77,15 +83,16 @@ def execute_code(
 def run_demo(
     req: DemoRequest,
     request: Request,
+    db: RequestDatabase,
     session: dict[str, Any] = Depends(require_csrf),
 ) -> dict[str, Any]:
     demo_path = DEMO_FILES.get(req.name)
     if not demo_path or not demo_path.is_file():
         raise HTTPException(status_code=404, detail="Demo not found.")
     code = demo_path.read_text(encoding="utf-8")
-    interp = get_user_interpreter(request, session["user_id"])
+    interp = get_user_interpreter(request, db, session["user_id"])
     result = interp.execute(code)
-    request.app.state.active_groups[session["user_id"]] = interp.ctx.active_group_id
+    save_user_interpreter(request, interp)
     return {
         "code": code,
         "execution": result,

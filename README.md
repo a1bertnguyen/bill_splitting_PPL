@@ -70,7 +70,7 @@ Open **http://127.0.0.1:8000** — Docker automatically starts hardened **MySQL 
 ```powershell
 Get-Content sql\init_mysql.sql | & "C:\Program Files\MySQL\MySQL Server 9.4\bin\mysql.exe" -u root -p
 ```
-2. Create `.env` from `.env.example`, install deps, build React, and start:
+2. Create `.env` from `.env.example` and set `MYSQL_PASSWORD` to the generated password for the matching MySQL host. Install deps, build React, and start:
 ```powershell
 pip install -r requirements.txt
 npm --prefix frontend install
@@ -79,13 +79,29 @@ python main.py
 ```
 Open **http://127.0.0.1:8000** (or run `npm --prefix frontend run dev` on port `5173` during React development).
 
+### Vercel
+
+1. Use the repository root as the Root Directory and the FastAPI framework preset. Leave the Install Command, Build Command, and Output Directory dashboard overrides off. [`vercel.json`](vercel.json) builds React in `frontend/dist` and bundles it with `main:app` and the `.split` demos. The browser calls `/api/*` on the same origin.
+2. Create a MySQL 8.x or 9.x database reachable from Vercel with support for `GET_LOCK()`. Run [`sql/docker_init.sql`](sql/docker_init.sql) against that database as an administrator to create the schema, including `workspace_state` for existing installs. Give the app account `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the application schema. The Vercel runtime uses one TLS-verified DB connection per API request and persists the selected group, DSL variables, and split rules across instances.
+3. Enable automatic exposure of Vercel's system environment variables so the runtime sees `VERCEL=1`. Add the following server-side environment variables to each target environment.
+
+   | Variables | Value |
+   |---|---|
+   | `DB_BACKEND` | `mysql` |
+   | `MYSQL_HOST`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD` | Managed MySQL hostname, database, and app account |
+   | `MYSQL_PORT` | Set this if the provider uses a port other than `3306` |
+   | `MYSQL_TLS_CA` | PEM CA certificate text if the provider uses a private CA |
+   | `SECRET_KEY`, `DATA_ENCRYPTION_KEY` | Stable values. Use `python scripts/generate_secrets.py` for a fresh DB and keep the existing encryption key when reusing encrypted data. |
+
+Keep the credentials in Vercel environment settings and local `.env` files. The React build uses relative API paths and needs zero environment variables. Vercel enables HTTPS enforcement and Secure session cookies automatically. `MYSQL_ROOT_PASSWORD` is used to initialize local Docker MySQL only. Rate-limit counters and used anti-bot challenge IDs are tracked per function instance.
+
 ---
 
 ## 4. Security Controls Implemented (20/20)
 
 | # | Control | Implementation |
 |---|---|---|
-| 1 | **Hide API keys** | All secrets loaded strictly server-side from `.env` (`module/config.py`); zero secrets in React bundle. |
+| 1 | **Hide API keys** | `backend/core/config.py` reads server-side environment variables. The React bundle contains no server credentials. |
 | 2 | **Purge Git secrets** | Strict `.gitignore` + `scripts/security_check.py` scanning for tracked `.env` or hardcoded keys. |
 | 3 | **Least-privilege DB access** | Dedicated `splitlang_app` MySQL user (`sql/init_mysql.sql`); React FE never touches DB directly. |
 | 4 | **Row-level security** | Every table & query filters strictly by `owner_user_id`. |

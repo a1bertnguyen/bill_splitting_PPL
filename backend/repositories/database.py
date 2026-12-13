@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import ssl
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 
@@ -44,9 +46,11 @@ class Database:
         *,
         settings: Settings | None = None,
         backend: str | None = None,
+        initialize_schema: bool = True,
     ) -> None:
         self.settings = settings or load_settings(allow_ephemeral_keys=True)
         self.encryptor = FieldEncryptor(self.settings.data_encryption_key)
+        self._reconnect = initialize_schema
 
         # If caller explicitly passes a sqlite path (e.g. ":memory:" in unit tests), use sqlite.
         if db_path is not None:
@@ -59,13 +63,23 @@ class Database:
         else:
             self._connect_sqlite(db_path)
 
-        self._init_schema()
+        if initialize_schema:
+            try:
+                self._init_schema()
+            except Exception:
+                self.close()
+                raise
 
     # ------------------------------------------------------------------
     # Connection & Parameterized Query Adapter (Control #13)
     # ------------------------------------------------------------------
 
     def _connect_mysql(self) -> None:
+        tls = None
+        if self.settings.mysql_tls:
+            tls = ssl.create_default_context()
+            if self.settings.mysql_tls_ca:
+                tls.load_verify_locations(cadata=self.settings.mysql_tls_ca)
         self.conn = pymysql.connect(
             host=self.settings.mysql_host,
             port=self.settings.mysql_port,
@@ -75,6 +89,10 @@ class Database:
             charset="utf8mb4",
             cursorclass=DictCursor,
             autocommit=False,
+            ssl=tls,
+            connect_timeout=5,
+            read_timeout=15,
+            write_timeout=15,
         )
 
     def _connect_sqlite(self, db_path: str | Path | None) -> None:
@@ -101,7 +119,8 @@ class Database:
     def _execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
         adapted = self._adapt_sql(sql)
         if self.backend == "mysql":
-            self.conn.ping(reconnect=True)
+            if self._reconnect:
+                self.conn.ping(reconnect=True)
             cur = self.conn.cursor()
             cur.execute(adapted, params)
             return cur
@@ -426,6 +445,35 @@ class Database:
         cur = self._execute("DELETE FROM sessions WHERE token_hash = %s", (token_hash,))
         if self.backend == "mysql":
             cur.close()
+        self.conn.commit()
+
+    def lock_workspace(self, owner_user_id: int) -> bool:
+        """Serialize a user's workspace requests until the request connection closes."""
+        # End the session lookup transaction before taking a fresh workspace snapshot.
+        self.conn.rollback()
+        name = f"{self.settings.mysql_database}:splitlang:workspace:{owner_user_id}"
+        lock_id = sha256(name.encode("utf-8")).hexdigest()
+        row = self._fetchone("SELECT GET_LOCK(%s, 5) AS acquired", (lock_id,))
+        return bool(row and row["acquired"] == 1)
+
+    def load_workspace(self, owner_user_id: int) -> tuple[int | None, str | None]:
+        row = self._fetchone(
+            "SELECT active_group_id, symbols_enc FROM workspace_state WHERE owner_user_id = %s",
+            (owner_user_id,),
+        )
+        if row is None:
+            return None, None
+        return int(row["active_group_id"]), self.encryptor.decrypt(row["symbols_enc"])
+
+    def save_workspace(self, owner_user_id: int, group_id: int, symbols: str) -> None:
+        encrypted = self.encryptor.encrypt(symbols)
+        cur = self._execute(
+            """INSERT INTO workspace_state (owner_user_id, active_group_id, symbols_enc)
+               VALUES (%s, %s, %s)
+               ON DUPLICATE KEY UPDATE active_group_id = %s, symbols_enc = %s""",
+            (owner_user_id, group_id, encrypted, group_id, encrypted),
+        )
+        cur.close()
         self.conn.commit()
 
     # ------------------------------------------------------------------

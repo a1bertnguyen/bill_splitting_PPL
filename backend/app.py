@@ -13,6 +13,8 @@ Layers:
 
 from __future__ import annotations
 
+import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -20,8 +22,9 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 
-from backend.core.config import Settings, load_settings
+from backend.core.config import Settings, get_cors_origins, load_settings
 from backend.core.security import BotProtector, SlidingWindowRateLimiter
 from backend.middleware.security_headers import SecurityMiddleware
 from backend.repositories.database import Database
@@ -30,6 +33,12 @@ from backend.routers.workspace import router as workspace_router
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 REACT_DIST_DIR = PROJECT_ROOT / "frontend" / "dist"
+APP_OPTIONS = {
+    "title": "SplitLang — Secure Bill-Splitting DSL API",
+    "version": "2.0.0",
+    "docs_url": None,
+    "redoc_url": None,
+}
 
 
 def create_app(
@@ -40,13 +49,29 @@ def create_app(
 ) -> FastAPI:
     cfg = settings or load_settings(allow_ephemeral_keys=True)
     db = Database(db_path=db_path, settings=cfg)
+    app = FastAPI(**APP_OPTIONS)
+    initialize_state(app, cfg, db, min_bot_solve_seconds=min_bot_solve_seconds)
+    configure_app(app, cors_origins=cfg.cors_origins)
+    return app
 
-    app = FastAPI(
-        title="SplitLang — Secure Bill-Splitting DSL API",
-        version="2.0.0",
-        docs_url=None,  # Disable Swagger/OpenAPI surface in hardened mode
-        redoc_url=None,
-    )
+
+@asynccontextmanager
+async def web_lifespan(app: FastAPI):
+    on_vercel = os.getenv("VERCEL") == "1"
+    cfg = load_settings(allow_ephemeral_keys=not on_vercel, on_vercel=on_vercel)
+    # Vercel opens a separate MySQL connection per API request. The schema is pre-provisioned.
+    db = None if on_vercel else await run_in_threadpool(Database, settings=cfg)
+    initialize_state(app, cfg, db)
+    try:
+        yield
+    finally:
+        if db is not None:
+            await run_in_threadpool(db.close)
+
+
+def initialize_state(
+    app: FastAPI, cfg: Settings, db: Database | None, *, min_bot_solve_seconds: float = 0.0
+) -> None:
     app.state.db = db
     app.state.settings = cfg
     app.state.active_groups: dict[int, int] = {}         # user_id -> active_group_id
@@ -59,13 +84,15 @@ def create_app(
     app.state.api_limiter = SlidingWindowRateLimiter(max_requests=120, window_seconds=60)
     app.state.bot = BotProtector(cfg.secret_key, min_solve_seconds=min_bot_solve_seconds)
 
+
+def configure_app(app: FastAPI, *, cors_origins: tuple[str, ...] | None = None) -> None:
     # Control #18 & #19: Security Headers + Force HTTPS
-    app.add_middleware(SecurityMiddleware, settings=cfg)
+    app.add_middleware(SecurityMiddleware)
 
     # Strict CORS allowlist (never "*" with credentials)
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=list(cfg.cors_origins),
+        allow_origins=list(get_cors_origins() if cors_origins is None else cors_origins),
         allow_credentials=True,
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type", "X-CSRF-Token"],
@@ -83,21 +110,21 @@ def create_app(
     app.include_router(workspace_router)
 
     # Serve Built React SPA (frontend/dist)
-    if REACT_DIST_DIR.is_dir():
+    if (REACT_DIST_DIR / "index.html").is_file():
         assets_dir = REACT_DIST_DIR / "assets"
         if assets_dir.is_dir():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
 
         @app.get("/{full_path:path}")
         def serve_react_spa(full_path: str):
-            if full_path.startswith("api/"):
+            if full_path == "api" or full_path.startswith("api/"):
                 raise HTTPException(status_code=404, detail="API endpoint not found.")
+            if any(part.startswith(".") for part in full_path.split("/")):
+                raise HTTPException(status_code=404, detail="Not found.")
             candidate = (REACT_DIST_DIR / full_path).resolve()
             if full_path and candidate.is_file() and REACT_DIST_DIR.resolve() in candidate.parents:
                 return FileResponse(candidate)
             return FileResponse(REACT_DIST_DIR / "index.html")
-
-    return app
 
 
 def get_default_app() -> FastAPI:

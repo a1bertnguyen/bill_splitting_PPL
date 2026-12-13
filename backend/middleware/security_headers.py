@@ -13,8 +13,6 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import RedirectResponse, Response
 
-from backend.core.config import Settings
-
 CSP_POLICY = (
     "default-src 'self'; "
     "script-src 'self'; "
@@ -30,13 +28,10 @@ CSP_POLICY = (
 
 
 class SecurityMiddleware(BaseHTTPMiddleware):
-    def __init__(self, app, *, settings: Settings) -> None:
-        super().__init__(app)
-        self.settings = settings
-
     async def dispatch(self, request: Request, call_next) -> Response:
+        settings = request.app.state.settings
         # Control #19: Force HTTPS redirect in production (respects reverse-proxy X-Forwarded-Proto)
-        if self.settings.force_https:
+        if settings.force_https:
             proto = request.headers.get("x-forwarded-proto", request.url.scheme).lower()
             if proto != "https":
                 https_url = request.url.replace(scheme="https")
@@ -52,7 +47,7 @@ class SecurityMiddleware(BaseHTTPMiddleware):
         response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
         response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
 
-        if self.settings.force_https:
+        if settings.force_https:
             response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains; preload"
 
         if request.url.path.startswith("/api/"):

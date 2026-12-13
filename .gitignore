@@ -48,6 +48,7 @@ npm-debug.log*
 yarn-debug.log*
 pnpm-debug.log*
 .vite/
+.vercel/
 
 # Generated media & temp files
 demo/*.mp4
