@@ -20,6 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 
 SECRET_PATTERNS = [
+    ("Supabase server secret", re.compile(r"\bsb_secret_[A-Za-z0-9_-]{16,}\b")),
     ("Hardcoded Fernet/API key", re.compile(r"(?:SECRET_KEY|DATA_ENCRYPTION_KEY|API_KEY)\s*=\s*['\"][A-Za-z0-9+/=_-]{24,}['\"]")),
     ("Private Key Header", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("AWS Access Key", re.compile(r"AKIA[0-9A-Z]{16}")),

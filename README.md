@@ -59,6 +59,8 @@ Open **http://127.0.0.1:8000**. For Docker, use `docker compose up --build -d` w
 
 ### Vercel
 
+Connect GitHub with `main` as the Vercel production branch. In [Deployment Checks](https://vercel.com/docs/deployment-checks), require the GitHub **Test and build** check before production promotion. The GitHub workflow uses a disposable PostgreSQL service, so CI does not need deployment credentials.
+
 1. Use the repository root as the Root Directory and select the **FastAPI** preset. Leave the Install Command, Build Command, and Output Directory overrides off so [`vercel.json`](vercel.json) builds and bundles React and the demo scripts with `main:app`.
 2. Enable system environment variables so the backend sees `VERCEL=1`. Set `DB_BACKEND=postgres`, `DATABASE_URL`, `SECRET_KEY`, and `DATA_ENCRYPTION_KEY` under project Environment Variables. Add `DATABASE_SSL_CA` if you configured certificate verification locally.
 3. Each API request that accesses Postgres uses one transaction, with prepared statements disabled for the shared transaction pooler. Workspace selection, variables and rules are saved in Postgres. Rate-limit counters and used challenge IDs are tracked per function instance.
