@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Test and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: ci-postgres-password
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version-file: .python-version
+          cache: pip
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Check for committed secrets
+        run: python scripts/security_check.py
+
+      - name: Prepare disposable PostgreSQL
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=splitlang-ci \
+            -keyout "$RUNNER_TEMP/splitlang-server.key" -out "$RUNNER_TEMP/splitlang-server.crt"
+          docker cp "$RUNNER_TEMP/splitlang-server.key" "$POSTGRES_CONTAINER:/tmp/splitlang-server.key"
+          docker cp "$RUNNER_TEMP/splitlang-server.crt" "$POSTGRES_CONTAINER:/tmp/splitlang-server.crt"
+          docker exec "$POSTGRES_CONTAINER" sh -eu -c '
+            install -m 600 -o postgres -g postgres /tmp/splitlang-server.key "$PGDATA/server.key"
+            install -m 644 -o postgres -g postgres /tmp/splitlang-server.crt "$PGDATA/server.crt"
+          '
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c 'ALTER SYSTEM SET ssl = on' -c 'SELECT pg_reload_conf()'
+          docker exec -i "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 \
+            < supabase/migrations/20261213000000_splitlang.sql
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 \
+            -c "ALTER ROLE splitlang_app PASSWORD 'ci-app-password'"
+
+      - name: Run backend tests
+        env:
+          SPLITLANG_TEST_DATABASE_URL: host=127.0.0.1 port=${{ job.services.postgres.ports['5432'] }} dbname=postgres user=splitlang_app password=ci-app-password
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pytest -q
+
+      - name: Build frontend
+        run: |
+          npm ci --include=dev --no-audit --no-fund
+          npm run build
+        working-directory: frontend
