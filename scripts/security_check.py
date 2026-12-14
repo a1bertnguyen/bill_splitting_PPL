@@ -23,10 +23,10 @@ SECRET_PATTERNS = [
     ("Hardcoded Fernet/API key", re.compile(r"(?:SECRET_KEY|DATA_ENCRYPTION_KEY|API_KEY)\s*=\s*['\"][A-Za-z0-9+/=_-]{24,}['\"]")),
     ("Private Key Header", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("AWS Access Key", re.compile(r"AKIA[0-9A-Z]{16}")),
-    ("Raw MySQL URL with password", re.compile(r"mysql://[^:\s]+:[^@\s]+@")),
+    ("Raw PostgreSQL URL with password", re.compile(r"postgres(?:ql)?://[^:/\s]+:[^@\s]+@")),
 ]
 
-SCAN_EXTENSIONS = {".py", ".js", ".jsx", ".ts", ".tsx", ".json", ".html", ".css", ".md", ".yml", ".yaml"}
+SCAN_EXTENSIONS = {".py", ".js", ".jsx", ".ts", ".tsx", ".json", ".html", ".css", ".md", ".yml", ".yaml", ".sql"}
 SKIP_DIRS = {"node_modules", "dist", ".git", "__pycache__", ".pytest_cache", "CompiledFiles", ".venv"}
 
 
@@ -34,13 +34,16 @@ def check_git_env_tracking() -> list[str]:
     issues: list[str] = []
     if (ROOT / ".git").exists():
         res = subprocess.run(
-            ["git", "ls-files", ".env"],
+            [
+                "git", "ls-files", "--", ":(glob)**/.env", ":(glob)**/.env.*",
+                ":(exclude).env.sample", ":(exclude).env.example",
+            ],
             cwd=ROOT,
             capture_output=True,
             text=True,
         )
-        if res.stdout.strip():
-            issues.append("CRITICAL: `.env` is tracked by Git! Run: git rm --cached .env")
+        for file in res.stdout.splitlines():
+            issues.append(f"CRITICAL: tracked environment file {file}")
     return issues
 
 
@@ -51,7 +54,7 @@ def scan_files_for_secrets() -> list[str]:
             continue
         if not path.is_file() or path.suffix.lower() not in SCAN_EXTENSIONS:
             continue
-        if path.name in {".env.example", "security_check.py"}:
+        if path.name == "security_check.py":
             continue
         text = path.read_text(encoding="utf-8", errors="ignore")
         for label, pattern in SECRET_PATTERNS:

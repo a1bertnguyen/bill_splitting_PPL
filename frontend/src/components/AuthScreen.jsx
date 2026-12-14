@@ -87,7 +87,7 @@ export default function AuthScreen({ theme, onToggleTheme, onAuthenticated }) {
           </div>
 
           <div className="t-label" style={{ marginBottom: 10 }}>
-            // bill-splitting custom dsl · antlr 4.9.2 · mysql
+            // bill-splitting custom dsl · antlr 4.9.2 · postgresql
           </div>
           <h1 className="t-display">
             Split bills fast.
@@ -124,7 +124,7 @@ export default function AuthScreen({ theme, onToggleTheme, onAuthenticated }) {
         </div>
 
         <div className="t-label">
-          Argon2id · HttpOnly + CSRF · Fernet AES · Row-Level MySQL Isolation
+          Argon2id · HttpOnly + CSRF · Fernet AES · Workspace Isolation
         </div>
       </div>
 

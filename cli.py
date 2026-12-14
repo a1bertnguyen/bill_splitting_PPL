@@ -13,6 +13,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from backend.repositories.database import DEFAULT_SQLITE_PATH
 from backend.services.interpreter import SplitLangInterpreter
 
 
@@ -46,7 +47,7 @@ def run_file(script_path: Path, inspect: bool, db_path: str | None) -> int:
 
 
 def run_repl(inspect: bool, db_path: str | None) -> int:
-    interp = SplitLangInterpreter(db_path=db_path)
+    interp = SplitLangInterpreter(db_path=db_path or DEFAULT_SQLITE_PATH)
     show_inspect = inspect
     print("SplitLang Interactive REPL (ANTLR 4.9.2)")
     print("Type 'help' for syntax, ':inspect' to toggle PPL Inspector, ':quit' to exit.")

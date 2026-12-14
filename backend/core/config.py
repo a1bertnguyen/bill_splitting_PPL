@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import os
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -22,7 +22,6 @@ if os.getenv("VERCEL") != "1":
 
 _PLACEHOLDERS = {
     "",
-    "REPLACE_WITH_STRONG_MYSQL_APP_PASSWORD",
     "REPLACE_WITH_RANDOM_64_HEX_SECRET",
     "REPLACE_WITH_FERNET_KEY",
 }
@@ -42,13 +41,9 @@ def _env_bool(name: str, default: bool = False) -> bool:
 @dataclass(frozen=True)
 class Settings:
     db_backend: str
-    mysql_host: str
-    mysql_port: int
-    mysql_database: str
-    mysql_user: str
-    mysql_password: str
-    secret_key: str
-    data_encryption_key: str
+    database_url: str = field(repr=False)
+    secret_key: str = field(repr=False)
+    data_encryption_key: str = field(repr=False)
     force_https: bool
     cookie_secure: bool
     cookie_samesite: str
@@ -56,8 +51,8 @@ class Settings:
     cors_origins: tuple[str, ...]
     login_rate_limit_max: int
     login_rate_limit_window_sec: int
-    mysql_tls: bool = False
-    mysql_tls_ca: str | None = None
+    database_ssl_mode: str = "require"
+    database_ssl_ca: str | None = None
 
 
 def get_cors_origins() -> tuple[str, ...]:
@@ -67,6 +62,24 @@ def get_cors_origins() -> tuple[str, ...]:
 
 
 def load_settings(*, allow_ephemeral_keys: bool = True, on_vercel: bool = False) -> Settings:
+    db_backend = os.getenv("DB_BACKEND", "postgres").strip().lower()
+    database_url = os.getenv("DATABASE_URL", "").strip()
+    if db_backend not in {"postgres", "sqlite"}:
+        raise RuntimeError("DB_BACKEND must be postgres or sqlite.")
+    if on_vercel and (db_backend != "postgres" or not database_url):
+        raise RuntimeError("Vercel requires DB_BACKEND=postgres and DATABASE_URL.")
+
+    database_ssl_ca = os.getenv("DATABASE_SSL_CA", "").strip() or None
+    database_ssl_mode = os.getenv("DATABASE_SSL_MODE", "require").strip().lower()
+    if database_ssl_mode not in {"require", "verify-full", "disable"}:
+        raise RuntimeError("DATABASE_SSL_MODE must be require, verify-full, or disable.")
+    if database_ssl_ca:
+        database_ssl_mode = "verify-full"
+    if on_vercel and database_ssl_mode == "disable":
+        raise RuntimeError("Vercel requires an encrypted PostgreSQL connection.")
+
+    persistent_db = db_backend == "postgres" and bool(database_url)
+    allow_ephemeral_keys = allow_ephemeral_keys and not (on_vercel or persistent_db)
     secret_key = os.getenv("SECRET_KEY", "").strip()
     enc_key = os.getenv("DATA_ENCRYPTION_KEY", "").strip()
 
@@ -88,23 +101,12 @@ def load_settings(*, allow_ephemeral_keys: bool = True, on_vercel: bool = False)
 
     force_https = on_vercel or _env_bool("FORCE_HTTPS", False)
     cookie_secure = on_vercel or _env_bool("COOKIE_SECURE", force_https)
-    db_backend = os.getenv("DB_BACKEND", "mysql").strip().lower()
-    mysql_password = os.getenv("MYSQL_PASSWORD", "")
-    if on_vercel:
-        if db_backend != "mysql":
-            raise RuntimeError("Vercel requires DB_BACKEND=mysql and an external MySQL database.")
-        for name in ("MYSQL_HOST", "MYSQL_DATABASE", "MYSQL_USER", "MYSQL_PASSWORD"):
-            if os.getenv(name, "").strip() in _PLACEHOLDERS:
-                raise RuntimeError(f"Vercel requires {name} to be set.")
-        Fernet(enc_key.encode("ascii"))  # Validate the configured key before serving requests.
+    if persistent_db:
+        Fernet(enc_key.encode("ascii"))
 
     return Settings(
         db_backend=db_backend,
-        mysql_host=os.getenv("MYSQL_HOST", "127.0.0.1").strip(),
-        mysql_port=int(os.getenv("MYSQL_PORT", "3306")),
-        mysql_database=os.getenv("MYSQL_DATABASE", "splitlang_db").strip(),
-        mysql_user=os.getenv("MYSQL_USER", "splitlang_app").strip(),
-        mysql_password=mysql_password,
+        database_url=database_url,
         secret_key=secret_key,
         data_encryption_key=enc_key,
         force_https=force_https,
@@ -114,6 +116,6 @@ def load_settings(*, allow_ephemeral_keys: bool = True, on_vercel: bool = False)
         cors_origins=get_cors_origins(),
         login_rate_limit_max=int(os.getenv("LOGIN_RATE_LIMIT_MAX", "5")),
         login_rate_limit_window_sec=int(os.getenv("LOGIN_RATE_LIMIT_WINDOW_SEC", "300")),
-        mysql_tls=on_vercel or _env_bool("MYSQL_TLS", False),
-        mysql_tls_ca=os.getenv("MYSQL_TLS_CA") or None,
+        database_ssl_mode=database_ssl_mode,
+        database_ssl_ca=database_ssl_ca,
     )

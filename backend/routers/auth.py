@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from psycopg.errors import UniqueViolation
 
 from backend.core.dependencies import (
     RequestDatabase,
@@ -32,6 +33,7 @@ router = APIRouter(prefix="/api", tags=["auth"])
 
 @router.get("/health")
 def health(db: RequestDatabase) -> dict[str, str]:
+    db.check_connection()
     return {"status": "ok", "backend": db.backend}
 
 
@@ -66,7 +68,10 @@ def register(req: RegisterRequest, request: Request, response: Response, db: Req
         raise HTTPException(status_code=409, detail="Username is already taken.")
 
     pw_hash = hash_password(req.password)
-    user = db.create_user(username=req.username, email=req.email, password_hash=pw_hash)
+    try:
+        user = db.create_user(username=req.username, email=req.email, password_hash=pw_hash)
+    except UniqueViolation as exc:
+        raise HTTPException(status_code=409, detail="Username is already taken.") from exc
     default_grp = db.ensure_group("Default", currency="VND", owner_user_id=user["id"])
     if state.db is not None:
         state.active_groups[user["id"]] = default_grp["id"]

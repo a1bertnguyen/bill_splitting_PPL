@@ -1,99 +1,69 @@
-# SplitLang — Secure Bill-Splitting Custom DSL (React + FastAPI + MySQL + ANTLR 4.9.2)
+# SplitLang — Secure Bill-Splitting Custom DSL (React + FastAPI + Supabase Postgres + ANTLR 4.9.2)
 
 **Course:** Principles of Programming Languages (VNU-HCM International University — SCSE)  
-**Stack:** ANTLR 4.9.2 · Python 3 (FastAPI) · React 19 + Vite · MySQL 8.x/9.x · Argon2id · Fernet AES
+**Stack:** ANTLR 4.9.2 · Python 3 (FastAPI) · React 19 + Vite · Supabase Postgres · Argon2id · Fernet AES
 
 ---
 
 ## 1. Overview
 
-**SplitLang** is a deterministic Domain-Specific Language (DSL) for splitting group bills (equal, exact, percentage, weighted ratio, itemized `bill { ... }` blocks, proportional discount/tax/tip, Largest-Remainder rounding, and Greedy Minimum Cash Flow debt simplification), paired with a hardened **React + FastAPI + MySQL** web application and a live **5-Stage PPL Inspector**.
+**SplitLang** is a deterministic Domain-Specific Language (DSL) for splitting group bills (equal, exact, percentage, weighted ratio, itemized `bill { ... }` blocks, proportional discount/tax/tip, Largest-Remainder rounding, and Greedy Minimum Cash Flow debt simplification), paired with a hardened **React + FastAPI + Supabase Postgres** web application and a live **5-Stage PPL Inspector**.
 
 ---
 
 ## 2. Project Structure
 
 ```text
-bill splitting app/
-├── .gitignore                    # Blocks .env, keys, DB dumps, node_modules, dist, caches
-├── .env.example                  # Safe configuration template (NEVER commit .env!)
-├── main.py                       # FastAPI/Uvicorn entry point (http://127.0.0.1:8000)
-├── cli.py                        # Offline interactive REPL & .split script runner
-├── sql/
-│   └── init_mysql.sql            # MySQL 8/9 schema + least-privilege `splitlang_app` user
-├── api/
-│   ├── server.py                 # Hardened FastAPI REST API + SPA static server
-│   ├── schemas.py                # Strict Pydantic v2 models (extra="forbid")
-│   └── middleware.py             # Security headers (CSP, HSTS, X-Frame-Options) + Force HTTPS
-├── frontend/                     # React 19 + Vite SPA
-│   ├── package.json
-│   ├── vite.config.js
-│   └── src/
-│       ├── api/client.js         # Credentials-included fetch + X-CSRF-Token
-│       ├── components/           # AuthScreen, HeaderBar, ConsolePanel, BalancesTab, ExpensesTab, PPLInspectorTab
-│       └── App.jsx
-├── controller/
-│   └── Response.py               # 5-stage ANTLR 4.9.2 pipeline orchestrator
-├── module/
-│   ├── config.py                 # Server-side .env settings loader
-│   ├── security.py               # Argon2id, Fernet encryption, rate limiter, bot guard, upload validator
-│   ├── Database.py               # Row-level-secured MySQL (PyMySQL) + SQLite test fallback
-│   ├── ASTGeneration.py          # Custom ANTLR4 Visitor (Parse Tree -> AST Ops)
-│   ├── ASTutils.py               # AST Op nodes
-│   └── utilFunction.py           # Decimal split engine, Largest-Remainder rounding, Min Cash Flow
-├── parserAnalyzer/
-│   ├── SplitLang.g4              # ANTLR4 Lexer & Parser grammar
-│   ├── run.py                    # Regenerate CompiledFiles/
-│   └── CompiledFiles/            # ANTLR 4.9.2 generated Python Lexer/Parser/Visitor
-├── scripts/
-│   ├── generate_secrets.py       # Generate strong SECRET_KEY & DATA_ENCRYPTION_KEY
-│   └── security_check.py         # Git secret hygiene & hardcoded-secret scanner
-├── examples/                     # dinner_demo.split, usd_trip_demo.split
-├── tests/                        # Lexer/Parser, AST/Visitor, Domain Logic & 20 Security Controls
-└── docs/                         # Report template (<= 5 pages) & architecture diagram
+├── .env.sample                   # Server-side environment template
+├── main.py                       # FastAPI and Uvicorn entry point
+├── cli.py                        # Offline SQLite REPL and .split script runner
+├── backend/
+│   ├── app.py                    # Application setup and React static serving
+│   ├── compiler/                 # ANTLR grammar, generated parser and typed AST
+│   ├── core/                     # Environment, authentication and authorization
+│   ├── middleware/               # HTTPS and security headers
+│   ├── repositories/database.py  # Psycopg and SQLite storage
+│   ├── routers/                  # Authentication and workspace APIs
+│   ├── schemas/                  # Request and response models
+│   └── services/                 # Interpreter, split math and persistent symbols
+├── frontend/                     # React and Vite
+├── supabase/migrations/          # Private Postgres schema and app-role grants
+├── examples/                     # Demo .split scripts
+├── scripts/                      # Secret generation and repository checks
+└── tests/                        # Grammar, financial rules, APIs and storage
 ```
 
----
+## 3. Setup
 
-## 3. Setup & Running with Local MySQL + React
+### Supabase
 
-### Option A — Run Everything with Docker Compose (Recommended)
-```powershell
-Copy-Item .env.example .env
-python scripts/generate_secrets.py   # paste SECRET_KEY & DATA_ENCRYPTION_KEY into .env
-docker compose up --build -d
-```
-Open **http://127.0.0.1:8000** — Docker automatically starts hardened **MySQL 8.4** + **React/FastAPI** (non-root container, read-only rootfs, internal network).
+1. Open the Supabase SQL Editor and run [the SplitLang migration](supabase/migrations/20261213000000_splitlang.sql). It creates the `splitlang` schema and the `splitlang_app` login role with access to that schema. Leave `splitlang` out of the schemas exposed through the Data API.
+2. Using an administrator `psql` connection, set the app role password with `\password splitlang_app`. In Supabase, open **Connect → Transaction pooler** and copy the Postgres URI. Set its user to `splitlang_app.<project-ref>` and use the app role password. Percent-encode any reserved password characters in the URI.
+3. Copy [`.env.sample`](.env.sample) to `.env` and paste the pooler URI into `DATABASE_URL`. Install the Python dependencies and run `python scripts/generate_secrets.py` to get `SECRET_KEY` and `DATA_ENCRYPTION_KEY`. Keep the original encryption key if you import existing encrypted records.
+4. The default `DATABASE_SSL_MODE=require` enforces TLS. To verify the server identity, download the CA certificate from the Supabase database settings and paste its PEM text into `DATABASE_SSL_CA` as a single-quoted multiline value in `.env`. The app then uses `verify-full`.
 
-### Option B — Run Locally with Local MySQL 9.x + React
-1. Initialize MySQL database & least-privilege user (`sql/init_mysql.sql`):
+FastAPI handles user authentication, session cookies and database access. React calls `/api/*` on the same origin and has no Supabase credentials.
+
+### Run locally
+
+After configuring `.env`, build the frontend and start the web app.
+
 ```powershell
-Get-Content sql\init_mysql.sql | & "C:\Program Files\MySQL\MySQL Server 9.4\bin\mysql.exe" -u root -p
-```
-2. Create `.env` from `.env.example` and set `MYSQL_PASSWORD` to the generated password for the matching MySQL host. Install deps, build React, and start:
-```powershell
-pip install -r requirements.txt
-npm --prefix frontend install
+python -m pip install -r requirements.txt
+npm --prefix frontend ci
 npm --prefix frontend run build
 python main.py
 ```
-Open **http://127.0.0.1:8000** (or run `npm --prefix frontend run dev` on port `5173` during React development).
+
+Open **http://127.0.0.1:8000**. For Docker, use `docker compose up --build -d` with the same `.env`. Local Python development can set `DB_BACKEND=sqlite` to use `data/splitlang.db`. The offline CLI and unit tests use SQLite independently.
 
 ### Vercel
 
-1. Use the repository root as the Root Directory and the FastAPI framework preset. Leave the Install Command, Build Command, and Output Directory dashboard overrides off. [`vercel.json`](vercel.json) builds React in `frontend/dist` and bundles it with `main:app` and the `.split` demos. The browser calls `/api/*` on the same origin.
-2. Create a MySQL 8.x or 9.x database reachable from Vercel with support for `GET_LOCK()`. Run [`sql/docker_init.sql`](sql/docker_init.sql) against that database as an administrator to create the schema, including `workspace_state` for existing installs. Give the app account `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on the application schema. The Vercel runtime uses one TLS-verified DB connection per API request and persists the selected group, DSL variables, and split rules across instances.
-3. Enable automatic exposure of Vercel's system environment variables so the runtime sees `VERCEL=1`. Add the following server-side environment variables to each target environment.
+1. Use the repository root as the Root Directory and select the **FastAPI** preset. Leave the Install Command, Build Command, and Output Directory overrides off so [`vercel.json`](vercel.json) builds and bundles React and the demo scripts with `main:app`.
+2. Enable system environment variables so the backend sees `VERCEL=1`. Set `DB_BACKEND=postgres`, `DATABASE_URL`, `SECRET_KEY`, and `DATA_ENCRYPTION_KEY` under project Environment Variables. Add `DATABASE_SSL_CA` if you configured certificate verification locally.
+3. Each API request that accesses Postgres uses one transaction, with prepared statements disabled for the shared transaction pooler. Workspace selection, variables and rules are saved in Postgres. Rate-limit counters and used challenge IDs are tracked per function instance.
 
-   | Variables | Value |
-   |---|---|
-   | `DB_BACKEND` | `mysql` |
-   | `MYSQL_HOST`, `MYSQL_DATABASE`, `MYSQL_USER`, `MYSQL_PASSWORD` | Managed MySQL hostname, database, and app account |
-   | `MYSQL_PORT` | Set this if the provider uses a port other than `3306` |
-   | `MYSQL_TLS_CA` | PEM CA certificate text if the provider uses a private CA |
-   | `SECRET_KEY`, `DATA_ENCRYPTION_KEY` | Stable values. Use `python scripts/generate_secrets.py` for a fresh DB and keep the existing encryption key when reusing encrypted data. |
-
-Keep the credentials in Vercel environment settings and local `.env` files. The React build uses relative API paths and needs zero environment variables. Vercel enables HTTPS enforcement and Secure session cookies automatically. `MYSQL_ROOT_PASSWORD` is used to initialize local Docker MySQL only. Rate-limit counters and used anti-bot challenge IDs are tracked per function instance.
+The migration creates the schema for this application. Moving existing records requires a separate data import and the original `DATA_ENCRYPTION_KEY`.
 
 ---
 
@@ -103,17 +73,17 @@ Keep the credentials in Vercel environment settings and local `.env` files. The 
 |---|---|---|
 | 1 | **Hide API keys** | `backend/core/config.py` reads server-side environment variables. The React bundle contains no server credentials. |
 | 2 | **Purge Git secrets** | Strict `.gitignore` + `scripts/security_check.py` scanning for tracked `.env` or hardcoded keys. |
-| 3 | **Least-privilege DB access** | Dedicated `splitlang_app` MySQL user (`sql/init_mysql.sql`); React FE never touches DB directly. |
-| 4 | **Row-level security** | Every table & query filters strictly by `owner_user_id`. |
+| 3 | **Least-privilege DB access** | The `splitlang_app` role has table and sequence access on the private application schema. |
+| 4 | **Workspace isolation** | Workspace queries filter by `owner_user_id`. Composite foreign keys enforce ownership for linked records. |
 | 5 | **Encrypt sensitive data** | Fernet (AES + HMAC-SHA256) encrypts emails, descriptions, itemized bills, notes, and logs at rest. |
-| 6 | **Server-side auth** | `get_current_session` validates opaque session cookie against MySQL `sessions` on every protected route. |
+| 6 | **Server-side auth** | `get_current_session` validates the opaque session cookie against Postgres `sessions` on every protected route. |
 | 7 | **Lock record access (IDOR)** | `_assert_group_owner()` blocks cross-user group reads/writes/resets with `403 Forbidden`. |
 | 8 | **Block field tampering** | All Pydantic request schemas enforce `ConfigDict(extra="forbid")`. |
 | 9 | **Secure session cookies** | `HttpOnly`, `SameSite=Lax`, `Secure` (prod), SHA-256 hashed DB token, plus constant-time `X-CSRF-Token`. |
 | 10 | **Hash passwords** | `Argon2id` (`argon2-cffi`, 64 MiB memory cost) + password strength policy. |
 | 11 | **Rate limit login** | `SlidingWindowRateLimiter` on `/api/auth/login`, `/api/auth/register`, `/api/execute` (`429` + `Retry-After`). |
 | 12 | **Bot protection** | Hidden honeypot field + HMAC-signed single-use arithmetic challenge (`GET /api/auth/challenge`). |
-| 13 | **Parameterize queries** | 100% `%s` / `?` parameterized SQL queries across `module/Database.py`. |
+| 13 | **Parameterize queries** | `%s` / `?` parameterized SQL queries in `backend/repositories/database.py`. |
 | 14 | **Validate all input** | Strict Pydantic bounds/regexes + ANTLR 4.9.2 CFG parser + Stage 5 semantic validation. |
 | 15 | **Escape user content** | React JSX auto-escaping (zero `dangerouslySetInnerHTML`) + server-side control-character stripping. |
 | 16 | **Restrict file uploads** | `POST /api/upload` accepts `.split` UTF-8 plain text only, `<= 64 KB`, blocks path traversal & null bytes, parsed in memory. |
@@ -127,7 +97,7 @@ Keep the credentials in Vercel environment settings and local `.env` files. The 
 ## 5. Testing & Auditing
 
 ```powershell
-# Run all 64 unit, grammar, domain & security tests
+# Run unit, grammar, domain and security tests
 python -m pytest -v
 
 # Check Git secret hygiene
@@ -136,3 +106,5 @@ python scripts/security_check.py
 # Audit React dependencies
 npm --prefix frontend audit
 ```
+
+To include the Postgres integration test, apply the migration to a disposable Postgres database and set `SPLITLANG_TEST_DATABASE_URL` to a TLS-enabled connection for the app role. Set `SPLITLANG_TEST_DATABASE_CA` if the database uses a private CA. Run `python -m pytest tests/test_postgres.py -q`.

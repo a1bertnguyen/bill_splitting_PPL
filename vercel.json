@@ -5,7 +5,7 @@
   "functions": {
     "main.py": {
       "includeFiles": "{frontend/dist/index.html,frontend/dist/assets/**,examples/*.split}",
-      "excludeFiles": "{frontend/node_modules/**,frontend/src/**,.gitnexus/**,sql/**,tests/**}"
+      "excludeFiles": "{frontend/node_modules/**,frontend/src/**,.gitnexus/**,supabase/**,tests/**}"
     }
   }
 }

@@ -8,7 +8,7 @@ Layers:
   - backend/core/          : Settings, security primitives, auth/CSRF dependencies
   - backend/compiler/      : ANTLR 4.9.2 grammar/generated files, Typed AST, Visitor
   - backend/services/      : SplitLang Interpreter & Deterministic Financial Math
-  - backend/repositories/  : MySQL 9.4 / SQLite persistence with Fernet AES & RLS
+  - backend/repositories/  : Supabase Postgres / SQLite persistence with Fernet encryption
 """
 
 from __future__ import annotations
@@ -48,7 +48,10 @@ def create_app(
     min_bot_solve_seconds: float = 0.0,
 ) -> FastAPI:
     cfg = settings or load_settings(allow_ephemeral_keys=True)
-    db = Database(db_path=db_path, settings=cfg)
+    uses_sqlite = db_path is not None or cfg.db_backend == "sqlite"
+    if not uses_sqlite and not cfg.database_url:
+        raise RuntimeError("Set DATABASE_URL to the Supabase PostgreSQL connection string.")
+    db = Database(db_path=db_path, settings=cfg) if uses_sqlite else None
     app = FastAPI(**APP_OPTIONS)
     initialize_state(app, cfg, db, min_bot_solve_seconds=min_bot_solve_seconds)
     configure_app(app, cors_origins=cfg.cors_origins)
@@ -58,9 +61,10 @@ def create_app(
 @asynccontextmanager
 async def web_lifespan(app: FastAPI):
     on_vercel = os.getenv("VERCEL") == "1"
-    cfg = load_settings(allow_ephemeral_keys=not on_vercel, on_vercel=on_vercel)
-    # Vercel opens a separate MySQL connection per API request. The schema is pre-provisioned.
-    db = None if on_vercel else await run_in_threadpool(Database, settings=cfg)
+    cfg = load_settings(on_vercel=on_vercel)
+    if cfg.db_backend == "postgres" and not cfg.database_url:
+        raise RuntimeError("Set DATABASE_URL to the Supabase PostgreSQL connection string.")
+    db = await run_in_threadpool(Database, settings=cfg) if cfg.db_backend == "sqlite" else None
     initialize_state(app, cfg, db)
     try:
         yield

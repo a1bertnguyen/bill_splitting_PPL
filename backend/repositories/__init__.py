@@ -1,4 +1,4 @@
-"""Data access repositories (MySQL 9.4 + SQLite test fallback with RLS & Fernet AES)."""
+"""Data access for Supabase Postgres and offline SQLite."""
 
 from backend.repositories.database import Database
 

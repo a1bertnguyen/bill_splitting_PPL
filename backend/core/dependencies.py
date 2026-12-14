@@ -45,14 +45,15 @@ def get_database(request: Request) -> Iterator[Database]:
     if shared is not None:
         yield shared
         return
-    db = Database(settings=request.app.state.settings, initialize_schema=False)
+    db = Database(settings=request.app.state.settings, commit_on_write=False)
     try:
         yield db
+        db.conn.commit()
     finally:
         db.close()
 
 
-RequestDatabase = Annotated[Database, Depends(get_database)]
+RequestDatabase = Annotated[Database, Depends(get_database, scope="function")]
 
 
 def get_current_session(request: Request, db: RequestDatabase) -> dict[str, Any]:

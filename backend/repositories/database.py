@@ -1,9 +1,9 @@
 """
-Row-Level-Secured Database Layer for SplitLang (MySQL 8.x/9.x primary + SQLite test fallback).
+Owner-scoped database access for Supabase Postgres and offline SQLite.
 
 Security controls enforced here:
-  - Control #3  : Connects using least-privilege MySQL credentials from .env
-  - Control #4  : Row-Level Security (every query & record scoped by owner_user_id)
+  - Control #3  : Connects using least-privilege PostgreSQL credentials from the backend environment
+  - Control #4  : Workspace queries and records scoped by owner_user_id
   - Control #5  : Encrypts sensitive text/JSON columns at rest via FieldEncryptor (Fernet)
   - Control #7  : Locks record access — cross-user group/record access raises PermissionError
   - Control #13 : 100% parameterized SQL queries (zero string interpolation of user input)
@@ -13,19 +13,17 @@ from __future__ import annotations
 
 import json
 import sqlite3
-import ssl
+from contextlib import ExitStack
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from hashlib import sha256
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
-
-def _utc_now() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
-
-import pymysql
-from pymysql.cursors import DictCursor
+import psycopg
+from psycopg.errors import LockNotAvailable
+from psycopg.pq import TransactionStatus
+from psycopg.rows import dict_row
 
 from backend.core.config import Settings, load_settings
 from backend.core.security import FieldEncryptor
@@ -34,9 +32,13 @@ from backend.core.security import FieldEncryptor
 DEFAULT_SQLITE_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "splitlang.db"
 
 
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
 class Database:
     """
-    Unified MySQL + SQLite persistence layer with mandatory row-level ownership isolation
+    PostgreSQL and SQLite persistence with mandatory ownership isolation
     and at-rest field encryption.
     """
 
@@ -46,11 +48,11 @@ class Database:
         *,
         settings: Settings | None = None,
         backend: str | None = None,
-        initialize_schema: bool = True,
+        commit_on_write: bool = True,
     ) -> None:
         self.settings = settings or load_settings(allow_ephemeral_keys=True)
         self.encryptor = FieldEncryptor(self.settings.data_encryption_key)
-        self._reconnect = initialize_schema
+        self._commit_on_write = commit_on_write
 
         # If caller explicitly passes a sqlite path (e.g. ":memory:" in unit tests), use sqlite.
         if db_path is not None:
@@ -58,42 +60,39 @@ class Database:
         else:
             self.backend = (backend or self.settings.db_backend).lower()
 
-        if self.backend == "mysql":
-            self._connect_mysql()
-        else:
+        if self.backend == "postgres":
+            self._connect_postgres()
+        elif self.backend == "sqlite":
             self._connect_sqlite(db_path)
-
-        if initialize_schema:
             try:
                 self._init_schema()
             except Exception:
                 self.close()
                 raise
+        else:
+            raise ValueError("Database backend must be postgres or sqlite.")
 
     # ------------------------------------------------------------------
     # Connection & Parameterized Query Adapter (Control #13)
     # ------------------------------------------------------------------
 
-    def _connect_mysql(self) -> None:
-        tls = None
-        if self.settings.mysql_tls:
-            tls = ssl.create_default_context()
-            if self.settings.mysql_tls_ca:
-                tls.load_verify_locations(cadata=self.settings.mysql_tls_ca)
-        self.conn = pymysql.connect(
-            host=self.settings.mysql_host,
-            port=self.settings.mysql_port,
-            user=self.settings.mysql_user,
-            password=self.settings.mysql_password,
-            database=self.settings.mysql_database,
-            charset="utf8mb4",
-            cursorclass=DictCursor,
-            autocommit=False,
-            ssl=tls,
-            connect_timeout=5,
-            read_timeout=15,
-            write_timeout=15,
-        )
+    def _connect_postgres(self) -> None:
+        if not self.settings.database_url:
+            raise RuntimeError("Set DATABASE_URL to the Supabase PostgreSQL connection string.")
+        options = {"sslmode": self.settings.database_ssl_mode}
+        with ExitStack() as resources:
+            if self.settings.database_ssl_ca:
+                cert_dir = resources.enter_context(TemporaryDirectory(prefix="splitlang-ca-"))
+                cert = Path(cert_dir) / "supabase-ca.pem"
+                cert.write_text(self.settings.database_ssl_ca, encoding="ascii")
+                options["sslrootcert"] = str(cert)
+            self.conn = psycopg.connect(
+                self.settings.database_url,
+                row_factory=dict_row,
+                prepare_threshold=None,  # Supabase's shared transaction pooler uses unnamed statements.
+                connect_timeout=5,
+                **options,
+            )
 
     def _connect_sqlite(self, db_path: str | Path | None) -> None:
         if db_path is None:
@@ -117,35 +116,39 @@ class Database:
         return sql
 
     def _execute(self, sql: str, params: tuple[Any, ...] = ()) -> Any:
-        adapted = self._adapt_sql(sql)
-        if self.backend == "mysql":
-            if self._reconnect:
-                self.conn.ping(reconnect=True)
-            cur = self.conn.cursor()
-            cur.execute(adapted, params)
-            return cur
-        return self.conn.execute(adapted, params)
+        if self.backend == "postgres" and self.conn.info.transaction_status == TransactionStatus.IDLE:
+            # The shared pooler can assign each transaction to a different server connection.
+            self.conn.execute("SET LOCAL search_path TO pg_catalog, splitlang, pg_temp").close()
+        return self.conn.execute(self._adapt_sql(sql), params)
 
     def _fetchone(self, sql: str, params: tuple[Any, ...] = ()) -> dict[str, Any] | None:
         cur = self._execute(sql, params)
         row = cur.fetchone()
-        if self.backend == "mysql":
-            cur.close()
+        cur.close()
         return dict(row) if row is not None else None
 
     def _fetchall(self, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
         cur = self._execute(sql, params)
         rows = cur.fetchall()
-        if self.backend == "mysql":
-            cur.close()
+        cur.close()
         return [dict(r) for r in rows]
 
     def _insert(self, sql: str, params: tuple[Any, ...] = ()) -> int:
+        if self.backend == "postgres":
+            row = self._fetchone(f"{sql} RETURNING id", params)
+            assert row is not None
+            return int(row["id"])
         cur = self._execute(sql, params)
         last_id = int(cur.lastrowid)
-        if self.backend == "mysql":
-            cur.close()
+        cur.close()
         return last_id
+
+    def _commit(self) -> None:
+        if self._commit_on_write:
+            self.conn.commit()
+
+    def check_connection(self) -> None:
+        self._fetchone("SELECT id FROM users LIMIT 1")
 
     def close(self) -> None:
         try:
@@ -158,208 +161,94 @@ class Database:
     # ------------------------------------------------------------------
 
     def _init_schema(self) -> None:
-        if self.backend == "mysql":
-            stmts = [
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    username      VARCHAR(64)  NOT NULL UNIQUE,
-                    email_enc     TEXT         NULL,
-                    password_hash VARCHAR(255) NOT NULL,
-                    role          VARCHAR(16)  NOT NULL DEFAULT 'user',
-                    created_at    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP
-                ) ENGINE=InnoDB
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    user_id       BIGINT UNSIGNED NOT NULL,
-                    token_hash    CHAR(64)        NOT NULL UNIQUE,
-                    csrf_token    CHAR(64)        NOT NULL,
-                    expires_at    DATETIME        NOT NULL,
-                    created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    INDEX idx_sessions_user (user_id),
-                    CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-                ) ENGINE=InnoDB
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS `groups` (
-                    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    owner_user_id BIGINT UNSIGNED NOT NULL,
-                    name          VARCHAR(120)    NOT NULL,
-                    currency      VARCHAR(8)      NOT NULL DEFAULT 'VND',
-                    created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE KEY uq_group_owner_name (owner_user_id, name),
-                    INDEX idx_groups_owner (owner_user_id),
-                    CONSTRAINT fk_groups_owner FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
-                ) ENGINE=InnoDB
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS members (
-                    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    owner_user_id BIGINT UNSIGNED NOT NULL,
-                    group_id      BIGINT UNSIGNED NOT NULL,
-                    name          VARCHAR(64)     NOT NULL,
-                    created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    UNIQUE KEY uq_member_group_name (group_id, name),
-                    INDEX idx_members_owner_group (owner_user_id, group_id),
-                    CONSTRAINT fk_members_group FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                ) ENGINE=InnoDB
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS expenses (
-                    id              BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    owner_user_id   BIGINT UNSIGNED NOT NULL,
-                    group_id        BIGINT UNSIGNED NOT NULL,
-                    kind            VARCHAR(16)     NOT NULL DEFAULT 'expense',
-                    payer           VARCHAR(64)     NOT NULL,
-                    description_enc TEXT            NOT NULL,
-                    subtotal        VARCHAR(40)     NOT NULL,
-                    tax_amount      VARCHAR(40)     NOT NULL DEFAULT '0',
-                    tip_amount      VARCHAR(40)     NOT NULL DEFAULT '0',
-                    discount        VARCHAR(40)     NOT NULL DEFAULT '0',
-                    total           VARCHAR(40)     NOT NULL,
-                    split_mode      VARCHAR(24)     NOT NULL,
-                    items_enc       MEDIUMTEXT      NULL,
-                    expense_date    VARCHAR(16)     NOT NULL,
-                    created_at      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    INDEX idx_expenses_owner_group (owner_user_id, group_id),
-                    CONSTRAINT fk_expenses_group FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                ) ENGINE=InnoDB
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS expense_shares (
-                    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    owner_user_id BIGINT UNSIGNED NOT NULL,
-                    expense_id    BIGINT UNSIGNED NOT NULL,
-                    member_name   VARCHAR(64)     NOT NULL,
-                    share_amount  VARCHAR(40)     NOT NULL,
-                    INDEX idx_shares_expense (expense_id),
-                    CONSTRAINT fk_shares_expense FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
-                ) ENGINE=InnoDB
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS settlements (
-                    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    owner_user_id BIGINT UNSIGNED NOT NULL,
-                    group_id      BIGINT UNSIGNED NOT NULL,
-                    from_member   VARCHAR(64)     NOT NULL,
-                    to_member     VARCHAR(64)     NOT NULL,
-                    amount        VARCHAR(40)     NOT NULL,
-                    note_enc      TEXT            NOT NULL,
-                    settle_date   VARCHAR(16)     NOT NULL,
-                    created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    INDEX idx_settlements_owner_group (owner_user_id, group_id),
-                    CONSTRAINT fk_settlements_group FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                ) ENGINE=InnoDB
-                """,
-                """
-                CREATE TABLE IF NOT EXISTS action_log (
-                    id            BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
-                    owner_user_id BIGINT UNSIGNED NOT NULL,
-                    group_id      BIGINT UNSIGNED NOT NULL,
-                    action_type   VARCHAR(24)     NOT NULL,
-                    record_id     BIGINT UNSIGNED NOT NULL,
-                    summary_enc   TEXT            NOT NULL,
-                    created_at    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                    INDEX idx_log_owner_group (owner_user_id, group_id),
-                    CONSTRAINT fk_log_group FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                ) ENGINE=InnoDB
-                """,
-            ]
-            for stmt in stmts:
-                cur = self._execute(stmt)
-                cur.close()
-            self.conn.commit()
-        else:
-            self.conn.executescript(
-                """
-                CREATE TABLE IF NOT EXISTS users (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
-                    email_enc     TEXT,
-                    password_hash TEXT NOT NULL,
-                    role          TEXT NOT NULL DEFAULT 'user',
-                    created_at    TEXT NOT NULL
-                );
-                CREATE TABLE IF NOT EXISTS sessions (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    user_id       INTEGER NOT NULL,
-                    token_hash    TEXT NOT NULL UNIQUE,
-                    csrf_token    TEXT NOT NULL,
-                    expires_at    TEXT NOT NULL,
-                    created_at    TEXT NOT NULL,
-                    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS `groups` (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_user_id INTEGER NOT NULL,
-                    name          TEXT NOT NULL COLLATE NOCASE,
-                    currency      TEXT NOT NULL DEFAULT 'VND',
-                    created_at    TEXT NOT NULL,
-                    UNIQUE(owner_user_id, name),
-                    FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS members (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_user_id INTEGER NOT NULL,
-                    group_id      INTEGER NOT NULL,
-                    name          TEXT NOT NULL COLLATE NOCASE,
-                    created_at    TEXT NOT NULL,
-                    UNIQUE(group_id, name),
-                    FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS expenses (
-                    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_user_id   INTEGER NOT NULL,
-                    group_id        INTEGER NOT NULL,
-                    kind            TEXT NOT NULL DEFAULT 'expense',
-                    payer           TEXT NOT NULL,
-                    description_enc TEXT NOT NULL,
-                    subtotal        TEXT NOT NULL,
-                    tax_amount      TEXT NOT NULL DEFAULT '0',
-                    tip_amount      TEXT NOT NULL DEFAULT '0',
-                    discount        TEXT NOT NULL DEFAULT '0',
-                    total           TEXT NOT NULL,
-                    split_mode      TEXT NOT NULL,
-                    items_enc       TEXT,
-                    expense_date    TEXT NOT NULL,
-                    created_at      TEXT NOT NULL,
-                    FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS expense_shares (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_user_id INTEGER NOT NULL,
-                    expense_id    INTEGER NOT NULL,
-                    member_name   TEXT NOT NULL,
-                    share_amount  TEXT NOT NULL,
-                    FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS settlements (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_user_id INTEGER NOT NULL,
-                    group_id      INTEGER NOT NULL,
-                    from_member   TEXT NOT NULL,
-                    to_member     TEXT NOT NULL,
-                    amount        TEXT NOT NULL,
-                    note_enc      TEXT NOT NULL,
-                    settle_date   TEXT NOT NULL,
-                    created_at    TEXT NOT NULL,
-                    FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                );
-                CREATE TABLE IF NOT EXISTS action_log (
-                    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-                    owner_user_id INTEGER NOT NULL,
-                    group_id      INTEGER NOT NULL,
-                    action_type   TEXT NOT NULL,
-                    record_id     INTEGER NOT NULL,
-                    summary_enc   TEXT NOT NULL,
-                    created_at    TEXT NOT NULL,
-                    FOREIGN KEY (group_id) REFERENCES `groups`(id) ON DELETE CASCADE
-                );
-                """
-            )
-            self.conn.commit()
+        self.conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS users (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                username      TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                email_enc     TEXT,
+                password_hash TEXT NOT NULL,
+                role          TEXT NOT NULL DEFAULT 'user',
+                created_at    TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS sessions (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id       INTEGER NOT NULL,
+                token_hash    TEXT NOT NULL UNIQUE,
+                csrf_token    TEXT NOT NULL,
+                expires_at    TEXT NOT NULL,
+                created_at    TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS "groups" (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id INTEGER NOT NULL,
+                name          TEXT NOT NULL COLLATE NOCASE,
+                currency      TEXT NOT NULL DEFAULT 'VND',
+                created_at    TEXT NOT NULL,
+                UNIQUE(owner_user_id, name),
+                FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS members (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id INTEGER NOT NULL,
+                group_id      INTEGER NOT NULL,
+                name          TEXT NOT NULL COLLATE NOCASE,
+                created_at    TEXT NOT NULL,
+                UNIQUE(group_id, name),
+                FOREIGN KEY (group_id) REFERENCES "groups"(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS expenses (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id   INTEGER NOT NULL,
+                group_id        INTEGER NOT NULL,
+                kind            TEXT NOT NULL DEFAULT 'expense',
+                payer           TEXT NOT NULL,
+                description_enc TEXT NOT NULL,
+                subtotal        TEXT NOT NULL,
+                tax_amount      TEXT NOT NULL DEFAULT '0',
+                tip_amount      TEXT NOT NULL DEFAULT '0',
+                discount        TEXT NOT NULL DEFAULT '0',
+                total           TEXT NOT NULL,
+                split_mode      TEXT NOT NULL,
+                items_enc       TEXT,
+                expense_date    TEXT NOT NULL,
+                created_at      TEXT NOT NULL,
+                FOREIGN KEY (group_id) REFERENCES "groups"(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS expense_shares (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id INTEGER NOT NULL,
+                expense_id    INTEGER NOT NULL,
+                member_name   TEXT NOT NULL,
+                share_amount  TEXT NOT NULL,
+                FOREIGN KEY (expense_id) REFERENCES expenses(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS settlements (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id INTEGER NOT NULL,
+                group_id      INTEGER NOT NULL,
+                from_member   TEXT NOT NULL,
+                to_member     TEXT NOT NULL,
+                amount        TEXT NOT NULL,
+                note_enc      TEXT NOT NULL,
+                settle_date   TEXT NOT NULL,
+                created_at    TEXT NOT NULL,
+                FOREIGN KEY (group_id) REFERENCES "groups"(id) ON DELETE CASCADE
+            );
+            CREATE TABLE IF NOT EXISTS action_log (
+                id            INTEGER PRIMARY KEY AUTOINCREMENT,
+                owner_user_id INTEGER NOT NULL,
+                group_id      INTEGER NOT NULL,
+                action_type   TEXT NOT NULL,
+                record_id     INTEGER NOT NULL,
+                summary_enc   TEXT NOT NULL,
+                created_at    TEXT NOT NULL,
+                FOREIGN KEY (group_id) REFERENCES "groups"(id) ON DELETE CASCADE
+            );
+            """
+        )
+        self.conn.commit()
 
     # ------------------------------------------------------------------
     # Users & Server-Side Sessions (Controls #5, #6, #9, #10)
@@ -374,7 +263,7 @@ class Database:
             "INSERT INTO users (username, email_enc, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s)",
             ("cli_local", None, "!locked-local-cli-account!", "user", now),
         )
-        self.conn.commit()
+        self._commit()
         return uid
 
     def create_user(self, *, username: str, email: str | None, password_hash: str) -> dict[str, Any]:
@@ -384,7 +273,7 @@ class Database:
             "INSERT INTO users (username, email_enc, password_hash, role, created_at) VALUES (%s, %s, %s, %s, %s)",
             (username, email_enc, password_hash, "user", now),
         )
-        self.conn.commit()
+        self._commit()
         user = self.get_user_by_id(uid)
         assert user is not None
         return user
@@ -415,11 +304,12 @@ class Database:
         exp_dt = now_dt + timedelta(hours=ttl_hours)
         now_s = now_dt.strftime("%Y-%m-%d %H:%M:%S")
         exp_s = exp_dt.strftime("%Y-%m-%d %H:%M:%S")
+        self._execute("DELETE FROM sessions WHERE user_id = %s AND expires_at < %s", (user_id, now_s)).close()
         sid = self._insert(
             "INSERT INTO sessions (user_id, token_hash, csrf_token, expires_at, created_at) VALUES (%s, %s, %s, %s, %s)",
             (user_id, token_hash, csrf_token, exp_s, now_s),
         )
-        self.conn.commit()
+        self._commit()
         return {"id": sid, "user_id": user_id, "csrf_token": csrf_token, "expires_at": exp_s}
 
     def get_session_by_token_hash(self, token_hash: str) -> dict[str, Any] | None:
@@ -437,24 +327,27 @@ class Database:
         exp = row["expires_at"]
         exp_dt = exp if isinstance(exp, datetime) else datetime.strptime(str(exp), "%Y-%m-%d %H:%M:%S")
         if exp_dt < _utc_now():
-            self.delete_session(token_hash)
+            if self._commit_on_write:
+                self.delete_session(token_hash)
             return None
         return row
 
     def delete_session(self, token_hash: str) -> None:
         cur = self._execute("DELETE FROM sessions WHERE token_hash = %s", (token_hash,))
-        if self.backend == "mysql":
-            cur.close()
-        self.conn.commit()
+        cur.close()
+        self._commit()
 
     def lock_workspace(self, owner_user_id: int) -> bool:
-        """Serialize a user's workspace requests until the request connection closes."""
-        # End the session lookup transaction before taking a fresh workspace snapshot.
-        self.conn.rollback()
-        name = f"{self.settings.mysql_database}:splitlang:workspace:{owner_user_id}"
-        lock_id = sha256(name.encode("utf-8")).hexdigest()
-        row = self._fetchone("SELECT GET_LOCK(%s, 5) AS acquired", (lock_id,))
-        return bool(row and row["acquired"] == 1)
+        """Serialize a user's workspace operations for the current transaction."""
+        self._execute("SET LOCAL lock_timeout = '5s'").close()
+        try:
+            self._execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (f"splitlang:workspace:{owner_user_id}",),
+            ).close()
+        except LockNotAvailable:
+            return False
+        return True
 
     def load_workspace(self, owner_user_id: int) -> tuple[int | None, str | None]:
         row = self._fetchone(
@@ -470,11 +363,12 @@ class Database:
         cur = self._execute(
             """INSERT INTO workspace_state (owner_user_id, active_group_id, symbols_enc)
                VALUES (%s, %s, %s)
-               ON DUPLICATE KEY UPDATE active_group_id = %s, symbols_enc = %s""",
-            (owner_user_id, group_id, encrypted, group_id, encrypted),
+               ON CONFLICT (owner_user_id) DO UPDATE
+               SET active_group_id = EXCLUDED.active_group_id, symbols_enc = EXCLUDED.symbols_enc""",
+            (owner_user_id, group_id, encrypted),
         )
         cur.close()
-        self.conn.commit()
+        self._commit()
 
     # ------------------------------------------------------------------
     # Ownership Guard (Controls #4 & #7: Row-Level Security & IDOR Lock)
@@ -482,7 +376,7 @@ class Database:
 
     def _assert_group_owner(self, group_id: int, owner_user_id: int) -> dict[str, Any]:
         row = self._fetchone(
-            "SELECT id, owner_user_id, name, currency, created_at FROM `groups` WHERE id = %s AND owner_user_id = %s",
+            "SELECT id, owner_user_id, name, currency, created_at FROM \"groups\" WHERE id = %s AND owner_user_id = %s",
             (group_id, owner_user_id),
         )
         if not row:
@@ -496,17 +390,17 @@ class Database:
     def ensure_group(self, name: str, currency: str = "VND", *, owner_user_id: int) -> dict[str, Any]:
         clean = name.strip()
         row = self._fetchone(
-            "SELECT id, owner_user_id, name, currency, created_at FROM `groups` WHERE owner_user_id = %s AND LOWER(name) = LOWER(%s)",
+            "SELECT id, owner_user_id, name, currency, created_at FROM \"groups\" WHERE owner_user_id = %s AND LOWER(name) = LOWER(%s)",
             (owner_user_id, clean),
         )
         if row:
             return row
         now = _utc_now().strftime("%Y-%m-%d %H:%M:%S")
         gid = self._insert(
-            "INSERT INTO `groups` (owner_user_id, name, currency, created_at) VALUES (%s, %s, %s, %s)",
+            "INSERT INTO \"groups\" (owner_user_id, name, currency, created_at) VALUES (%s, %s, %s, %s)",
             (owner_user_id, clean, currency.upper(), now),
         )
-        self.conn.commit()
+        self._commit()
         return self.get_group_by_id(gid, owner_user_id=owner_user_id)
 
     def get_group_by_id(self, group_id: int, *, owner_user_id: int) -> dict[str, Any]:
@@ -514,7 +408,7 @@ class Database:
 
     def get_group_by_name(self, name: str, *, owner_user_id: int) -> dict[str, Any] | None:
         return self._fetchone(
-            "SELECT id, owner_user_id, name, currency, created_at FROM `groups` WHERE owner_user_id = %s AND LOWER(name) = LOWER(%s)",
+            "SELECT id, owner_user_id, name, currency, created_at FROM \"groups\" WHERE owner_user_id = %s AND LOWER(name) = LOWER(%s)",
             (owner_user_id, name.strip()),
         )
 
@@ -524,7 +418,7 @@ class Database:
             SELECT g.id, g.name, g.currency, g.created_at,
                    (SELECT COUNT(*) FROM members m WHERE m.group_id = g.id AND m.owner_user_id = g.owner_user_id) AS member_count,
                    (SELECT COUNT(*) FROM expenses e WHERE e.group_id = g.id AND e.owner_user_id = g.owner_user_id) AS expense_count
-            FROM `groups` g
+            FROM "groups" g
             WHERE g.owner_user_id = %s
             ORDER BY g.id ASC
             """,
@@ -534,12 +428,11 @@ class Database:
     def set_currency(self, group_id: int, currency: str, *, owner_user_id: int) -> dict[str, Any]:
         self._assert_group_owner(group_id, owner_user_id)
         cur = self._execute(
-            "UPDATE `groups` SET currency = %s WHERE id = %s AND owner_user_id = %s",
+            "UPDATE \"groups\" SET currency = %s WHERE id = %s AND owner_user_id = %s",
             (currency.upper(), group_id, owner_user_id),
         )
-        if self.backend == "mysql":
-            cur.close()
-        self.conn.commit()
+        cur.close()
+        self._commit()
         return self.get_group_by_id(group_id, owner_user_id=owner_user_id)
 
     # ------------------------------------------------------------------
@@ -565,7 +458,7 @@ class Database:
                     (owner_user_id, group_id, clean, now),
                 )
                 added.append(clean)
-        self.conn.commit()
+        self._commit()
         return added, existed
 
     def remove_members(self, group_id: int, names: list[str], *, owner_user_id: int) -> tuple[list[str], list[str]]:
@@ -583,12 +476,11 @@ class Database:
                     "DELETE FROM members WHERE id = %s AND owner_user_id = %s",
                     (row["id"], owner_user_id),
                 )
-                if self.backend == "mysql":
-                    cur.close()
+                cur.close()
                 removed.append(row["name"])
             else:
                 not_found.append(clean)
-        self.conn.commit()
+        self._commit()
         return removed, not_found
 
     def list_members(self, group_id: int, *, owner_user_id: int) -> list[str]:
@@ -672,7 +564,7 @@ class Database:
             "INSERT INTO action_log (owner_user_id, group_id, action_type, record_id, summary_enc, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
             (owner_user_id, group_id, "expense", expense_id, summary_enc, now),
         )
-        self.conn.commit()
+        self._commit()
         return expense_id
 
     def list_expenses(self, group_id: int, *, owner_user_id: int) -> list[dict[str, Any]]:
@@ -733,7 +625,7 @@ class Database:
             "INSERT INTO action_log (owner_user_id, group_id, action_type, record_id, summary_enc, created_at) VALUES (%s, %s, %s, %s, %s, %s)",
             (owner_user_id, group_id, "settlement", settle_id, summary_enc, now),
         )
-        self.conn.commit()
+        self._commit()
         return settle_id
 
     def list_settlements(self, group_id: int, *, owner_user_id: int) -> list[dict[str, Any]]:
@@ -765,23 +657,20 @@ class Database:
                 "DELETE FROM expenses WHERE id = %s AND owner_user_id = %s",
                 (row["record_id"], owner_user_id),
             )
-            if self.backend == "mysql":
-                cur.close()
+            cur.close()
         elif row["action_type"] == "settlement":
             cur = self._execute(
                 "DELETE FROM settlements WHERE id = %s AND owner_user_id = %s",
                 (row["record_id"], owner_user_id),
             )
-            if self.backend == "mysql":
-                cur.close()
+            cur.close()
 
         cur = self._execute(
             "DELETE FROM action_log WHERE id = %s AND owner_user_id = %s",
             (row["id"], owner_user_id),
         )
-        if self.backend == "mysql":
-            cur.close()
-        self.conn.commit()
+        cur.close()
+        self._commit()
         return self.encryptor.decrypt(row["summary_enc"]) or ""
 
     def reset_group(self, group_id: int, *, owner_user_id: int) -> None:
@@ -791,6 +680,5 @@ class Database:
                 f"DELETE FROM {tbl} WHERE group_id = %s AND owner_user_id = %s",
                 (group_id, owner_user_id),
             )
-            if self.backend == "mysql":
-                cur.close()
-        self.conn.commit()
+            cur.close()
+        self._commit()
