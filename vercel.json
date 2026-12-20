@@ -3,6 +3,20 @@
   "framework": "fastapi",
   "regions": ["sin1"],
   "buildCommand": "npm --prefix frontend ci --include=dev --no-audit --no-fund && npm --prefix frontend run build",
+  "headers": [
+    {
+      "source": "/",
+      "headers": [
+        { "key": "Vercel-CDN-Cache-Control", "value": "public, s-maxage=60" }
+      ]
+    },
+    {
+      "source": "/assets/:name([A-Za-z0-9_.-]+)-:hash([A-Za-z0-9_-]{8}).:extension(js|css)",
+      "headers": [
+        { "key": "Vercel-CDN-Cache-Control", "value": "public, s-maxage=3600" }
+      ]
+    }
+  ],
   "functions": {
     "main.py": {
       "includeFiles": "{frontend/dist/index.html,frontend/dist/assets/**,examples/*.split}",
