@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ChevronDown, ChevronUp, Plus, Terminal, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronUp, Plus, ReceiptText, Terminal, Trash2, Users, Zap } from "lucide-react";
 
 const QUICK_DESCS = ["Dinner", "Coffee", "Hotpot", "Grab / Taxi", "Hotel", "Groceries"];
 
@@ -160,8 +160,8 @@ export default function ExpenseComposer({
     <section className="card">
       <div className="card-head">
         <div>
-          <h2 className="t-h2">Add Expense</h2>
-          <div className="t-label">Pick visually — generates valid SplitLang DSL</div>
+          <h2 className="t-h2">Add an expense</h2>
+          <div className="t-label">Record a shared cost or split a bill by item.</div>
         </div>
         <span className="tag">{currency}</span>
       </div>
@@ -171,22 +171,26 @@ export default function ExpenseComposer({
         <button
           type="button"
           className={`composer-tab ${kind === "expense" ? "active" : ""}`}
+          aria-pressed={kind === "expense"}
           onClick={() => setKind("expense")}
         >
-          Quick Expense
+          <Zap size={16} /> Quick expense
         </button>
         <button
           type="button"
           className={`composer-tab ${kind === "bill" ? "active" : ""}`}
+          aria-pressed={kind === "bill"}
           onClick={() => setKind("bill")}
         >
-          Itemized Bill (Multiple Dishes)
+          <ReceiptText size={16} /> Itemized bill
         </button>
       </div>
 
       {!members.length ? (
-        <div style={{ padding: "18px 0", color: "var(--secondary)", fontSize: "0.88rem" }}>
-          Add at least 2 members in the bar above (or click <strong>Load Demo</strong>) to start splitting.
+        <div className="composer-empty">
+          <Users size={28} />
+          <strong>Add your friends first</strong>
+          <p>{kind === "expense" ? "Then choose who paid and how to split the total." : "Then add each dish and pick who shared it."}</p>
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -199,6 +203,7 @@ export default function ExpenseComposer({
                   key={m}
                   type="button"
                   className={`choice-btn ${payer === m ? "active" : ""}`}
+                  aria-pressed={payer === m}
                   onClick={() => setPayer(m)}
                 >
                   {m}
@@ -210,9 +215,9 @@ export default function ExpenseComposer({
           {kind === "expense" ? (
             <>
               {/* 2. Amount & Description */}
-              <div style={{ display: "grid", gridTemplateColumns: "1fr 1.2fr", gap: 12 }}>
+              <div className="expense-fields">
                 <div>
-                  <label className="field-label" htmlFor="c-amt">2. Amount (supports math)</label>
+                  <label className="field-label" htmlFor="c-amt">2. Amount</label>
                   <input
                     id="c-amt"
                     className="input mono"
@@ -220,13 +225,13 @@ export default function ExpenseComposer({
                     onChange={(e) => setAmount(e.target.value)}
                     placeholder={currency === "USD" ? "$60 or $25 * 2" : "300k or 120k + 30k * 2"}
                   />
-                  <div className="choice-row" style={{ marginTop: 6 }}>
+                  <div className="choice-row presets">
                     {amountPresets.map((p) => (
                       <button
                         key={p}
                         type="button"
                         className="btn btn-ghost btn-xs"
-                        style={{ border: "1px solid var(--line)" }}
+                        aria-pressed={amount === p}
                         onClick={() => setAmount(p)}
                       >
                         {p}
@@ -244,16 +249,16 @@ export default function ExpenseComposer({
                     onChange={(e) => setDesc(e.target.value)}
                     placeholder="Dinner, Coffee, Taxi..."
                   />
-                  <div className="choice-row" style={{ marginTop: 6 }}>
-                    {QUICK_DESCS.slice(0, 4).map((d) => (
+                  <div className="choice-row presets">
+                    {QUICK_DESCS.slice(0, 4).map((d, index) => (
                       <button
                         key={d}
                         type="button"
                         className="btn btn-ghost btn-xs"
-                        style={{ border: "1px solid var(--line)" }}
+                        aria-pressed={desc === d}
                         onClick={() => setDesc(d)}
                       >
-                        {d}
+                        <span aria-hidden="true">{["🍽️", "☕", "🍲", "🚕"][index]}</span> {d}
                       </button>
                     ))}
                   </div>
@@ -282,6 +287,7 @@ export default function ExpenseComposer({
                       key={k}
                       type="button"
                       className={`choice-btn ${mode === k ? "active" : ""}`}
+                      aria-pressed={mode === k}
                       onClick={() => handleModeChange(k)}
                     >
                       {lbl}
@@ -291,7 +297,7 @@ export default function ExpenseComposer({
 
                 {mode === "equal" ? (
                   <div>
-                    <div className="t-label" style={{ marginBottom: 6 }}>Split between (click to toggle):</div>
+                    <div className="t-label" style={{ marginBottom: 6 }}>Split between</div>
                     <div className="choice-row">
                       {members.map((m) => {
                         const on = selected.includes(m);
@@ -300,6 +306,7 @@ export default function ExpenseComposer({
                             key={m}
                             type="button"
                             className={`choice-btn ${on ? "active" : ""}`}
+                            aria-pressed={on}
                             onClick={() =>
                               setSelected((prev) =>
                                 prev.includes(m) ? prev.filter((x) => x !== m) : [...prev, m]
@@ -313,12 +320,13 @@ export default function ExpenseComposer({
                     </div>
                   </div>
                 ) : (
-                  <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+                  <div className="allocations">
                     {members.map((m) => (
                       <div key={m} style={{ display: "flex", alignItems: "center", gap: 8 }}>
                         <span className="mono" style={{ minWidth: 66, fontSize: "0.8rem" }}>{m}</span>
                         <input
                           className="input mono"
+                          aria-label={`Share for ${m}`}
                           style={{ padding: "6px 9px", fontSize: "0.82rem" }}
                           value={allocs[m] || ""}
                           onChange={(e) => setAllocs((prev) => ({ ...prev, [m]: e.target.value }))}
@@ -368,7 +376,8 @@ export default function ExpenseComposer({
                       <input
                         className="input"
                         style={{ padding: "6px 9px", fontSize: "0.84rem" }}
-                        placeholder="Item name (e.g. Wagyu Beef)"
+                        aria-label="Item name"
+                        placeholder="Item name"
                         value={it.name}
                         onChange={(e) =>
                           setItems((prev) =>
@@ -379,6 +388,7 @@ export default function ExpenseComposer({
                       <input
                         className="input mono"
                         style={{ padding: "6px 9px", fontSize: "0.84rem" }}
+                        aria-label="Item price"
                         placeholder={currency === "USD" ? "$24" : "240k"}
                         value={it.price}
                         onChange={(e) =>
@@ -440,7 +450,7 @@ export default function ExpenseComposer({
               onClick={() => setShowMods((v) => !v)}
             >
               {showMods ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
-              <span>{showMods ? "Hide tax, tip & discount" : "+ Add tax, tip or discount (optional)"}</span>
+              <span>{showMods ? "Hide tax, tip & discount" : "Add tax, tip or discount"}</span>
             </button>
 
             {showMods && (
@@ -488,7 +498,7 @@ export default function ExpenseComposer({
                 style={{ padding: 0 }}
                 onClick={() => setShowDsl((v) => !v)}
               >
-                <span className="t-label">// generated splitlang dsl {showDsl ? "▾" : "▸"}</span>
+                <span className="t-label">Generated SplitLang DSL {showDsl ? "▾" : "▸"}</span>
               </button>
               <button
                 type="button"

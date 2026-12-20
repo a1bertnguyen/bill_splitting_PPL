@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from "react";
-import { ArrowRight, Check, Search, Sparkles, UserPlus, X } from "lucide-react";
+import { ArrowLeftRight, ArrowRight, Check, ReceiptText, Search, Sparkles, UserPlus, Users, Wallet, X } from "lucide-react";
+import MealArt from "./MealArt.jsx";
 import ExpenseComposer from "./ExpenseComposer.jsx";
 
 export default function WorkspacePage({
@@ -43,46 +44,52 @@ export default function WorkspacePage({
 
   return (
     <div>
-      {/* Friendly Onboarding Strip when group is empty */}
-      {members.length === 0 && (
-        <div className="onboarding-banner">
-          <div style={{ maxWidth: 560 }}>
-            <div className="t-label" style={{ marginBottom: 4 }}>// quick start</div>
-            <h1 className="t-h1" style={{ marginBottom: 6 }}>
-              Start splitting in "{state?.group?.name || "Default"}"
-            </h1>
-            <p style={{ color: "var(--secondary)", fontSize: "0.9rem" }}>
-              Add friends below (comma-separated, e.g.{" "}
-              <span className="mono" style={{ color: "var(--primary)" }}>alice, bob, charlie</span>)
-              or load a full demo trip with one click.
-            </p>
+      {!members.length ? (
+        <section className="hero onboarding-banner">
+          <MealArt />
+          <div className="hero-copy">
+            <h1>Who's at <span>the table?</span></h1>
+            <p>Add friends to <strong>{state?.group?.name || "Default"}</strong> below, or try a demo group.</p>
+            <div className="demo-actions">
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onRunDemo("dinner")}>
+                <Sparkles size={16} /> Try Saigon Weekend (VND)
+              </button>
+              <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => onRunDemo("trip")}>
+                Try Tokyo Trip (USD)
+              </button>
+            </div>
           </div>
-          <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              onClick={() => onRunDemo("dinner")}
-            >
-              <Sparkles size={15} />
-              <span>Try Saigon Weekend (VND)</span>
-            </button>
-            <button
-              type="button"
-              className="btn btn-secondary"
-              disabled={busy}
-              onClick={() => onRunDemo("trip")}
-            >
-              <span>Try Tokyo Trip (USD)</span>
-            </button>
+        </section>
+      ) : (
+        <section className="stats-bar" aria-label="Group overview">
+          <div className="stat-box hero stat-total">
+            <Wallet />
+            <div>
+              <h1 className="t-label">Total spent</h1>
+              <span className="stat-num tnum">{state?.total_spent || "0 VND"}</span>
+            </div>
+            <MealArt />
           </div>
-        </div>
+          <div className="stat-box">
+            <ReceiptText />
+            <div>
+              <span className="t-label">Expenses</span>
+              <span className="stat-num tnum">{state?.expense_count || 0}</span>
+            </div>
+          </div>
+          <div className="stat-box">
+            <ArrowLeftRight />
+            <div>
+              <span className="t-label">Transfers left</span>
+              <span className="stat-num tnum">{transfers.length}</span>
+            </div>
+          </div>
+        </section>
       )}
 
-      {/* Always-Accessible Member Strip */}
       <div className="member-bar">
         <div className="member-chips">
-          <span className="t-label">Members ({members.length}):</span>
+          <Users size={18} /> <strong>Members ({members.length})</strong>
           {members.length === 0 ? (
             <span style={{ fontSize: "0.84rem", color: "var(--secondary)" }}>None yet</span>
           ) : (
@@ -102,16 +109,15 @@ export default function WorkspacePage({
           )}
         </div>
 
-        <form onSubmit={handleAddMember} style={{ display: "flex", gap: 8, alignItems: "center" }}>
+        <form className="member-form" onSubmit={handleAddMember}>
           <input
             className="input"
-            style={{ width: 210, padding: "7px 10px", fontSize: "0.84rem" }}
-            placeholder="Add: alice, bob, charlie..."
+            placeholder={members.length ? "Add names" : "alice, bob, charlie"}
             value={newMember}
             onChange={(e) => setNewMember(e.target.value)}
             aria-label="Add members"
           />
-          <button type="submit" className="btn btn-secondary btn-sm" disabled={busy || !newMember.trim()}>
+          <button type="submit" className="btn btn-primary btn-sm" disabled={busy || !newMember.trim()}>
             <UserPlus size={14} />
             <span>Add</span>
           </button>
@@ -123,7 +129,7 @@ export default function WorkspacePage({
               onClick={() => onRunDemo("dinner")}
               title="Load Saigon Weekend demo"
             >
-              Load Demo
+              Load demo
             </button>
           )}
         </form>
@@ -142,35 +148,19 @@ export default function WorkspacePage({
 
         {/* Right Column: Live Telemetry, Optimal Transfers, Balances & Expense History */}
         <div className="stack">
-          {/* Compact Summary Strip */}
-          <div className="stats-bar">
-            <div className="stat-box">
-              <span className="t-label">Total Spent</span>
-              <span className="stat-num tnum">{state?.total_spent || "0 VND"}</span>
-            </div>
-            <div className="stat-box">
-              <span className="t-label">Expenses</span>
-              <span className="stat-num tnum">{state?.expense_count || 0}</span>
-            </div>
-            <div className="stat-box">
-              <span className="t-label">Transfers Left</span>
-              <span className="stat-num tnum">{transfers.length}</span>
-            </div>
-          </div>
-
-          {/* 1. Who Owes Whom (Optimal Settlements — right at top!) */}
+          {/* 1. Who owes whom (Optimal Settlements — right at top!) */}
           <section className="card">
             <div className="card-head">
               <div>
-                <h2 className="t-h2">Who Owes Whom</h2>
-                <div className="t-label">Optimal Minimum Cash Flow (&le; N &minus; 1 transfers)</div>
+                <h2 className="t-h2">Who owes whom</h2>
+                <div className="t-label">Suggested transfers to settle the group</div>
               </div>
               <span className="tag">{transfers.length} to settle</span>
             </div>
 
             {transfers.length === 0 ? (
-              <div style={{ display: "flex", alignItems: "center", gap: 8, color: "var(--secondary)", padding: "6px 0" }}>
-                <Check size={16} />
+              <div className="empty-row">
+                <Check size={19} />
                 <span>Everyone is settled up. No transfers needed.</span>
               </div>
             ) : (
@@ -189,7 +179,7 @@ export default function WorkspacePage({
                       disabled={busy}
                       onClick={() => onExecute(`transfer ${tr.from} -> ${tr.to} = ${tr.amount}`)}
                     >
-                      Mark Paid
+                      Mark paid
                     </button>
                   </div>
                 </div>
@@ -197,46 +187,48 @@ export default function WorkspacePage({
             )}
           </section>
 
-          {/* 2. Member Balances */}
+          {/* 2. Member balances */}
           {balances.length > 0 && (
             <section className="card">
               <div className="card-head">
-                <h2 className="t-h2">Member Balances</h2>
-                <span className="t-label">Paid vs Share</span>
+                <h2 className="t-h2">Member balances</h2>
+                <span className="t-label">Paid vs. share</span>
               </div>
-              <table className="data-table">
-                <thead>
-                  <tr>
-                    <th>Member</th>
-                    <th className="num">Paid</th>
-                    <th className="num">Share</th>
-                    <th className="num">Net</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {balances.map((b) => {
-                    const pct = Math.min(100, Math.round((Math.abs(b.net_raw) / maxAbsNet) * 100));
-                    return (
-                      <tr key={b.member}>
-                        <td style={{ paddingRight: 12 }}>
-                          <div className="mono" style={{ fontSize: "0.84rem", fontWeight: 500 }}>{b.member}</div>
-                          <div className="bar-track">
-                            <div
-                              className={`bar-fill ${b.net_raw < 0 ? "neg" : ""}`}
-                              style={{ width: `${pct}%` }}
-                            />
-                          </div>
-                        </td>
-                        <td className="num tnum" style={{ fontSize: "0.82rem", color: "var(--secondary)" }}>{b.paid}</td>
-                        <td className="num tnum" style={{ fontSize: "0.82rem", color: "var(--secondary)" }}>{b.owed}</td>
-                        <td className="num tnum">
-                          <span className={`tag ${b.net_raw > 0 ? "tag-bright" : ""}`}>{b.net}</span>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              <div className="table-scroll">
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th>Member</th>
+                      <th className="num">Paid</th>
+                      <th className="num">Share</th>
+                      <th className="num">Net</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {balances.map((b) => {
+                      const pct = Math.min(100, Math.round((Math.abs(b.net_raw) / maxAbsNet) * 100));
+                      return (
+                        <tr key={b.member}>
+                          <td style={{ paddingRight: 12 }}>
+                            <div className="mono" style={{ fontSize: "0.84rem", fontWeight: 500 }}>{b.member}</div>
+                            <div className="bar-track">
+                              <div
+                                className={`bar-fill ${b.net_raw < 0 ? "neg" : ""}`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </td>
+                          <td className="num tnum balance-amount" data-label="Paid">{b.paid}</td>
+                          <td className="num tnum balance-amount" data-label="Share">{b.owed}</td>
+                          <td className="num tnum">
+                            <span className={`tag ${b.net_raw > 0 ? "tag-bright" : ""}`}>{b.net}</span>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
             </section>
           )}
 
@@ -244,29 +236,19 @@ export default function WorkspacePage({
           <section className="card">
             <div className="card-head" style={{ flexWrap: "wrap" }}>
               <h2 className="t-h2">History ({expenses.length})</h2>
-              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                <div style={{ position: "relative", width: 170 }}>
-                  <Search
-                    size={13}
-                    style={{
-                      position: "absolute",
-                      left: 9,
-                      top: "50%",
-                      transform: "translateY(-50%)",
-                      color: "var(--secondary)",
-                    }}
-                  />
+              <div className="history-filters">
+                <div className="field-with-icon">
+                  <Search size={15} />
                   <input
                     className="input"
-                    style={{ padding: "5px 8px 5px 28px", fontSize: "0.78rem" }}
                     placeholder="Search..."
+                    aria-label="Search expenses"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                   />
                 </div>
                 <select
                   className="select-input"
-                  style={{ width: 108, padding: "5px 8px", fontSize: "0.78rem" }}
                   value={modeFilter}
                   onChange={(e) => setModeFilter(e.target.value)}
                   aria-label="Filter by split mode"
@@ -280,42 +262,28 @@ export default function WorkspacePage({
 
             {filteredExpenses.length === 0 ? (
               <div style={{ color: "var(--secondary)", fontSize: "0.86rem", padding: "8px 0" }}>
-                No expenses recorded yet. Use the form on the left to add your first one.
+                {expenses.length ? "No expenses match these filters." : "Your recorded expenses will appear here."}
               </div>
             ) : (
               filteredExpenses.map((e) => (
                 <div key={e.id} className="expense-row">
-                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }}>
-                    <div>
-                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                        <strong style={{ fontSize: "0.92rem" }}>#{e.id} {e.description}</strong>
-                        <span className="tag">{e.mode}</span>
-                      </div>
-                      <div style={{ fontSize: "0.78rem", color: "var(--secondary)", marginTop: 2 }}>
-                        Paid by <strong style={{ color: "var(--primary)" }}>{e.payer}</strong> · {e.date}
-                        {e.discount ? ` · disc -${e.discount}` : ""}
-                        {e.tax ? ` · tax +${e.tax}` : ""}
-                        {e.tip ? ` · tip +${e.tip}` : ""}
-                      </div>
-                    </div>
-                    <span className="tnum" style={{ fontWeight: 600 }}>{e.total}</span>
+                  <div className="expense-heading">
+                    <strong>#{e.id} {e.description}</strong>
+                    <span className="tag">{e.mode}</span>
+                    <strong className="tnum">{e.total}</strong>
+                  </div>
+                  <div className="expense-meta">
+                    <span>Paid by <strong>{e.payer}</strong></span>
+                    <span>{e.date}</span>
+                    {Boolean(e.discount) && <span>Discount −{e.discount}</span>}
+                    {Boolean(e.tax) && <span>Tax +{e.tax}</span>}
+                    {Boolean(e.tip) && <span>Tip +{e.tip}</span>}
                   </div>
 
                   {e.kind === "bill" && e.items && (
-                    <div
-                      style={{
-                        backgroundColor: "var(--neutral)",
-                        border: "1px solid var(--line)",
-                        borderRadius: "var(--r-sm)",
-                        padding: "8px 10px",
-                        fontSize: "0.78rem",
-                        display: "flex",
-                        flexDirection: "column",
-                        gap: 4,
-                      }}
-                    >
+                    <div className="expense-items">
                       {e.items.map((it, idx) => (
-                        <div key={idx} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                        <div key={idx}>
                           <span>
                             • {it.name} <span style={{ color: "var(--secondary)" }}>({it.consumers.join(", ")})</span>
                           </span>

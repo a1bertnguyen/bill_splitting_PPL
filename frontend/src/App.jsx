@@ -10,7 +10,7 @@ let logSeq = 1;
 let toastSeq = 1;
 
 export default function App() {
-  const [theme, setTheme] = useState(() => localStorage.getItem("splitlang_theme") || "dark");
+  const [theme, setTheme] = useState(() => localStorage.getItem("splitlang_theme") || "light");
   const [user, setUser] = useState(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [state, setState] = useState(null);
