@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { LayoutGrid, LogOut, Moon, Plus, RotateCcw, Sun, Terminal, Trash2, X } from "lucide-react";
+import Brand from "./Brand.jsx";
 
 const CURRENCIES = ["VND", "USD", "EUR", "JPY", "GBP", "SGD"];
 
@@ -29,12 +30,9 @@ export default function TopNav({
   };
 
   return (
-    <header className="topnav">
-      <div className="wrap topnav-inner">
-        <div className="brand-lockup">
-          <span className="brand-glyph">&gt;_</span>
-          <span>splitlang</span>
-        </div>
+    <header className="wrap topnav">
+      <div className="topnav-inner">
+        <Brand />
 
         {/* Simple 2-Mode Switcher — no 4-page maze */}
         <div className="mode-switch" role="tablist" aria-label="Workspace mode">
@@ -45,7 +43,7 @@ export default function TopNav({
             className={`mode-btn ${mode === "workspace" ? "active" : ""}`}
             onClick={() => onModeChange("workspace")}
           >
-            <LayoutGrid size={14} />
+            <LayoutGrid size={17} />
             <span>Workspace</span>
           </button>
           <button
@@ -55,7 +53,7 @@ export default function TopNav({
             className={`mode-btn ${mode === "playground" ? "active" : ""}`}
             onClick={() => onModeChange("playground")}
           >
-            <Terminal size={14} />
+            <Terminal size={17} />
             <span>DSL &amp; PPL Inspector</span>
           </button>
         </div>
@@ -75,90 +73,84 @@ export default function TopNav({
             </select>
             <button
               type="button"
-              className="btn-ghost"
-              style={{ padding: 4, borderRadius: "var(--r-sm)" }}
+              className="icon-btn create-btn"
+              aria-expanded={creating}
               onClick={() => setCreating((v) => !v)}
               title="New group"
               aria-label="Create new group"
             >
-              {creating ? <X size={14} /> : <Plus size={14} />}
+              {creating ? <X size={17} /> : <Plus size={17} />}
             </button>
           </div>
 
           <button
             type="button"
-            className="btn btn-secondary btn-xs"
+            className="btn btn-ghost btn-sm undo-btn"
             onClick={onUndo}
+            aria-label="Undo"
             title="Undo last expense or settlement"
           >
-            <RotateCcw size={13} />
+            <RotateCcw size={16} />
             <span>Undo</span>
           </button>
 
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
+            className="icon-btn"
             onClick={onOpenReset}
             title="Reset active group"
             aria-label="Reset active group"
           >
-            <Trash2 size={14} />
+            <Trash2 size={17} />
           </button>
 
           <button
             type="button"
-            className="btn btn-secondary btn-xs"
+            className="icon-btn theme-btn"
             onClick={onToggleTheme}
             title={theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode"}
             aria-label="Toggle light and dark theme"
           >
-            {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-            <span>{theme === "dark" ? "Light" : "Dark"}</span>
+            {theme === "dark" ? <Sun size={17} /> : <Moon size={17} />}
           </button>
 
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
+            className="icon-btn"
             onClick={onLogout}
             title={`Sign out (${user?.username})`}
             aria-label="Sign out"
           >
-            <LogOut size={14} />
+            <LogOut size={17} />
           </button>
         </div>
       </div>
 
       {creating && (
-        <div style={{ borderTop: "1px solid var(--line)", backgroundColor: "var(--surface)" }}>
-          <form
-            className="wrap"
-            onSubmit={handleCreate}
-            style={{ display: "flex", alignItems: "center", gap: 10, paddingTop: 10, paddingBottom: 10 }}
+        <form className="group-form" onSubmit={handleCreate}>
+          <label htmlFor="group-name">New group</label>
+          <input
+            className="input"
+            id="group-name"
+            placeholder="e.g. Da Lat Trip"
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            autoFocus
+          />
+          <select
+            className="select-input"
+            aria-label="Currency"
+            value={newCur}
+            onChange={(e) => setNewCur(e.target.value)}
           >
-            <span className="t-label">New group:</span>
-            <input
-              className="input"
-              style={{ maxWidth: 240, padding: "6px 10px" }}
-              placeholder="e.g. Da Lat Trip"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              autoFocus
-            />
-            <select
-              className="select-input"
-              style={{ width: 92, padding: "6px 8px" }}
-              value={newCur}
-              onChange={(e) => setNewCur(e.target.value)}
-            >
-              {CURRENCIES.map((c) => (
-                <option key={c} value={c}>{c}</option>
-              ))}
-            </select>
-            <button type="submit" className="btn btn-secondary btn-sm">
-              Create
-            </button>
-          </form>
-        </div>
+            {CURRENCIES.map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+          <button type="submit" className="btn btn-secondary btn-sm">
+            Create
+          </button>
+        </form>
       )}
     </header>
   );

@@ -99,7 +99,7 @@ export default function PlaygroundPage({
     <div>
       {/* Visible Quick Example Bar — click any pill to insert & optionally run */}
       <div className="member-bar" style={{ marginBottom: 18 }}>
-        <div className="choice-row" style={{ flex: 1 }}>
+        <div className="choice-row editor-examples">
           <span className="t-label" style={{ alignSelf: "center", marginRight: 4 }}>Try:</span>
           {QUICK_EXAMPLES.map((ex) => (
             <button
@@ -113,7 +113,7 @@ export default function PlaygroundPage({
           ))}
         </div>
 
-        <div style={{ display: "flex", gap: 8 }}>
+        <div className="editor-actions">
           <button
             type="button"
             className="btn btn-secondary btn-sm"
@@ -142,7 +142,7 @@ export default function PlaygroundPage({
             onClick={() => onExecute(code)}
           >
             <Play size={13} />
-            <span>{busy ? "Running..." : "Run SplitLang (Ctrl+Enter)"}</span>
+            <span>{busy ? "Running..." : "Run SplitLang"}</span>
           </button>
         </div>
       </div>
@@ -157,11 +157,12 @@ export default function PlaygroundPage({
             </div>
             <textarea
               className="editor-textarea"
+              aria-label="SplitLang code"
               spellCheck={false}
               value={code}
               onChange={(e) => onCodeChange(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder={'// Click any example above or type commands:\nadd members alice, bob, charlie\nalice paid 300k for "Dinner" split equally'}
+              placeholder={'// Pick an example above or type commands\nmember add [alice, bob, charlie]\nexpense "Dinner" paid_by alice = 300k split equal(all)'}
             />
           </section>
 
