@@ -1,0 +1,198 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "SplitLang v2.0 — System Workflow",
+    "quality_profile": "showcase",
+    "viewBox": [1360, 560]
+  },
+  "layout": {
+    "mode": "grid",
+    "origin": [44, 136],
+    "cols": 6,
+    "cellW": 152,
+    "cellH": 66,
+    "gapX": 72,
+    "gapY": 112
+  },
+  "components": [
+    {
+      "id": "ui_db_input",
+      "type": "frontend",
+      "brand": "react",
+      "label": "React UI & MySQL",
+      "sublabel": "Workspace · Ledger DB",
+      "row": 0,
+      "col": 0,
+      "size": [152, 66]
+    },
+    {
+      "id": "dsl_cmd_input",
+      "type": "external",
+      "label": "DSL Command",
+      "sublabel": "Playground · cli.py",
+      "row": 1,
+      "col": 0,
+      "size": [152, 66]
+    },
+    {
+      "id": "ledger_state",
+      "type": "database",
+      "brand": "mysql",
+      "label": "Ledger State JSON",
+      "sublabel": "Balances · Symbol Table",
+      "row": 0,
+      "col": 1,
+      "size": [152, 66]
+    },
+    {
+      "id": "dsl_rule",
+      "type": "messagebus",
+      "label": "SplitLang Script",
+      "sublabel": "expense · bill · settle",
+      "row": 1,
+      "col": 1,
+      "size": [152, 66]
+    },
+    {
+      "id": "antlr_lexer",
+      "type": "backend",
+      "label": "ANTLR4 Lexer",
+      "sublabel": "SplitLangLexer",
+      "row": 1,
+      "col": 2,
+      "size": [152, 66]
+    },
+    {
+      "id": "antlr_parser",
+      "type": "backend",
+      "label": "ANTLR4 Parser",
+      "sublabel": "Parser + AST Visitor",
+      "row": 1,
+      "col": 3,
+      "size": [152, 66]
+    },
+    {
+      "id": "dsl_evaluator",
+      "type": "backend",
+      "brand": "python",
+      "label": "Python Evaluator",
+      "sublabel": "HOF Pipeline + Exact DP",
+      "row": 1,
+      "col": 4,
+      "size": [152, 66]
+    },
+    {
+      "id": "settlement_verdict",
+      "type": "security",
+      "label": "Settlement Verdict",
+      "sublabel": "Balances · Plan · Health",
+      "row": 1,
+      "col": 5,
+      "size": [152, 66]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "SplitLang Bill-Splitting Engine (FastAPI + ANTLR4 + Python HOF)",
+      "wraps": [
+        "ledger_state",
+        "dsl_rule",
+        "antlr_lexer",
+        "antlr_parser",
+        "dsl_evaluator"
+      ],
+      "pad": 38
+    },
+    {
+      "kind": "security-group",
+      "label": "Validated Inputs",
+      "wraps": [
+        "ledger_state",
+        "dsl_rule"
+      ],
+      "pad": 12
+    }
+  ],
+  "connections": [
+    {
+      "id": "ui-to-ledger",
+      "from": "ui_db_input",
+      "to": "ledger_state",
+      "label": "FastAPI RLS",
+      "variant": "emphasis"
+    },
+    {
+      "id": "cmd-to-script",
+      "from": "dsl_cmd_input",
+      "to": "dsl_rule",
+      "label": "Security Gate",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ledger-to-eval",
+      "from": "ledger_state",
+      "to": "dsl_evaluator",
+      "label": "State For Evaluation",
+      "fromSide": "right",
+      "toSide": "top",
+      "labelSegment": 0,
+      "variant": "default"
+    },
+    {
+      "id": "script-to-lexer",
+      "from": "dsl_rule",
+      "to": "antlr_lexer",
+      "label": "Source",
+      "variant": "emphasis"
+    },
+    {
+      "id": "lexer-to-parser",
+      "from": "antlr_lexer",
+      "to": "antlr_parser",
+      "label": "Token Stream",
+      "variant": "emphasis"
+    },
+    {
+      "id": "parser-to-eval",
+      "from": "antlr_parser",
+      "to": "dsl_evaluator",
+      "label": "Typed AST",
+      "variant": "emphasis"
+    },
+    {
+      "id": "eval-to-verdict",
+      "from": "dsl_evaluator",
+      "to": "settlement_verdict",
+      "label": "Verdict & SQL",
+      "variant": "security"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "1. Hai Nguồn Đầu Vào (Dual Inputs)",
+      "items": [
+        "Nhánh dữ liệu: Trạng thái sổ cái & Symbol Table (let/rule) nạp từ React UI & MySQL 9.4 (Fernet AES + RLS)",
+        "Nhánh lệnh DSL: Câu lệnh SplitLang v2.0 từ Form, Playground hoặc cli.py qua FastAPI Security Gate"
+      ]
+    },
+    {
+      "dot": "violet",
+      "title": "2. Chuỗi Biên Dịch & Đánh Giá (Core Engine)",
+      "items": [
+        "ANTLR4 Lexer tách Token Stream → Parser & Visitor dựng cây Typed AST kiểm kiểu đơn vị",
+        "Python Evaluator gộp Typed AST cùng Ledger State chạy 5-Stage HOF Pipeline (Pricing, Rounding, Anomaly, Exact DP)"
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "3. Đầu Ra Cuối (Settlement Verdict)",
+      "items": [
+        "Trả về công nợ ròng cân bằng 0, phương án chuyển tiền tối ưu Exact Subset DP và điểm sức khỏe sổ cái",
+        "Ghi bền vững vào MySQL (owner_user_id RLS) và hiển thị 5-Stage PPL Inspector trên giao diện"
+      ]
+    }
+  ]
+}
